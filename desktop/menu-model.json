@@ -1,0 +1,1000 @@
+[
+  {
+    "label": "文件",
+    "items": [
+      {
+        "label": "新建…",
+        "command": "new-doc",
+        "accelerator": "CmdOrCtrl+N"
+      },
+      {
+        "label": "打开…",
+        "command": "open",
+        "accelerator": "CmdOrCtrl+O"
+      },
+      {
+        "type": "separator"
+      },
+      {
+        "label": "置入嵌入对象…",
+        "command": "place"
+      },
+      {
+        "type": "separator"
+      },
+      {
+        "label": "存储",
+        "command": "save",
+        "accelerator": "CmdOrCtrl+S"
+      },
+      {
+        "label": "存储为…",
+        "command": "save",
+        "accelerator": "CmdOrCtrl+Shift+S"
+      },
+      {
+        "type": "separator"
+      },
+      {
+        "label": "快速导出为 PNG",
+        "command": "export"
+      },
+      {
+        "label": "导出为…",
+        "command": "export"
+      },
+      {
+        "type": "separator"
+      },
+      {
+        "label": "关闭",
+        "command": "close-doc"
+      },
+      {
+        "label": "全部关闭",
+        "command": "close-all"
+      },
+      {
+        "type": "separator"
+      },
+      {
+        "label": "退出",
+        "command": "app-quit"
+      }
+    ]
+  },
+  {
+    "label": "编辑",
+    "items": [
+      {
+        "label": "还原",
+        "command": "undo",
+        "accelerator": "CmdOrCtrl+Z"
+      },
+      {
+        "label": "前进一步",
+        "command": "redo",
+        "accelerator": "CmdOrCtrl+Shift+Z"
+      },
+      {
+        "label": "后退一步",
+        "command": "step-backward",
+        "accelerator": "Alt+CmdOrCtrl+Z"
+      },
+      {
+        "label": "前进一步 (重复)",
+        "command": "step-forward",
+        "accelerator": "Shift+CmdOrCtrl+Z"
+      },
+      {
+        "type": "separator"
+      },
+      {
+        "label": "剪切",
+        "command": "cut",
+        "accelerator": "CmdOrCtrl+X"
+      },
+      {
+        "label": "拷贝",
+        "command": "copy",
+        "accelerator": "CmdOrCtrl+C"
+      },
+      {
+        "label": "粘贴",
+        "command": "paste",
+        "accelerator": "CmdOrCtrl+V"
+      },
+      {
+        "label": "清除",
+        "command": "clear"
+      },
+      {
+        "type": "separator"
+      },
+      {
+        "label": "填充…",
+        "command": "fill",
+        "accelerator": "Shift+F5"
+      },
+      {
+        "label": "描边…",
+        "command": "stroke"
+      },
+      {
+        "type": "separator"
+      },
+      {
+        "label": "自由变换",
+        "command": "free-transform",
+        "accelerator": "CmdOrCtrl+T"
+      },
+      {
+        "label": "变换",
+        "items": [
+          {
+            "label": "斜切",
+            "command": "free-transform:skew"
+          },
+          {
+            "label": "扭曲",
+            "command": "free-transform:distort"
+          },
+          {
+            "label": "透视",
+            "command": "free-transform:perspective"
+          },
+          {
+            "type": "separator"
+          },
+          {
+            "label": "顺时针旋转90°",
+            "command": "rotate-cw"
+          },
+          {
+            "label": "逆时针旋转90°",
+            "command": "rotate-ccw"
+          },
+          {
+            "label": "旋转180°",
+            "command": "rotate-180"
+          },
+          {
+            "label": "水平翻转",
+            "command": "flip-h"
+          },
+          {
+            "label": "垂直翻转",
+            "command": "flip-v"
+          }
+        ]
+      },
+      {
+        "type": "separator"
+      },
+      {
+        "label": "定义图案",
+        "command": "define-pattern"
+      },
+      {
+        "label": "定义画笔预设…",
+        "command": "define-brush"
+      }
+    ]
+  },
+  {
+    "label": "图像",
+    "items": [
+      {
+        "label": "图像大小…",
+        "command": "image-size"
+      },
+      {
+        "label": "画布大小…",
+        "command": "canvas-size"
+      },
+      {
+        "type": "separator"
+      },
+      {
+        "label": "图像旋转",
+        "items": [
+          {
+            "label": "180度",
+            "command": "rotate-180"
+          },
+          {
+            "label": "顺时针90度",
+            "command": "rotate-cw"
+          },
+          {
+            "label": "逆时针90度",
+            "command": "rotate-ccw"
+          },
+          {
+            "type": "separator"
+          },
+          {
+            "label": "水平翻转画布",
+            "command": "flip-h"
+          },
+          {
+            "label": "垂直翻转画布",
+            "command": "flip-v"
+          }
+        ]
+      },
+      {
+        "label": "裁剪（到选区）",
+        "command": "crop-to-selection"
+      },
+      {
+        "label": "裁切…",
+        "command": "trim"
+      },
+      {
+        "type": "separator"
+      },
+      {
+        "label": "自动色调",
+        "command": "auto-tone"
+      },
+      {
+        "label": "自动对比度",
+        "command": "auto-contrast"
+      },
+      {
+        "label": "自动颜色",
+        "command": "auto-color"
+      },
+      {
+        "type": "separator"
+      },
+      {
+        "label": "调整",
+        "items": [
+          {
+            "label": "亮度/对比度",
+            "command": "adj-direct:brightness-contrast"
+          },
+          {
+            "label": "色阶",
+            "command": "adj-direct:levels"
+          },
+          {
+            "label": "曲线",
+            "command": "adj-direct:curves"
+          },
+          {
+            "label": "曝光度",
+            "command": "adj-direct:exposure"
+          },
+          {
+            "label": "自然饱和度",
+            "command": "adj-direct:vibrance"
+          },
+          {
+            "label": "色相/饱和度",
+            "command": "adj-direct:hue-saturation"
+          },
+          {
+            "label": "色彩平衡",
+            "command": "adj-direct:color-balance"
+          },
+          {
+            "label": "黑白",
+            "command": "adj-direct:black-white"
+          },
+          {
+            "label": "照片滤镜",
+            "command": "adj-direct:photo-filter"
+          },
+          {
+            "label": "反相",
+            "command": "adj-direct:invert"
+          },
+          {
+            "label": "阈值",
+            "command": "adj-direct:threshold"
+          },
+          {
+            "label": "色调分离",
+            "command": "adj-direct:posterize"
+          },
+          {
+            "label": "渐变映射",
+            "command": "adj-direct:gradient-map"
+          },
+          {
+            "label": "通道混合器",
+            "command": "adj-direct:channel-mixer"
+          },
+          {
+            "label": "可选颜色",
+            "command": "adj-direct:selective-color"
+          }
+        ]
+      },
+      {
+        "type": "separator"
+      },
+      {
+        "label": "复制",
+        "command": "duplicate-doc"
+      },
+      {
+        "label": "去色",
+        "command": "desaturate",
+        "accelerator": "CmdOrCtrl+Shift+U"
+      }
+    ]
+  },
+  {
+    "label": "图层",
+    "items": [
+      {
+        "label": "新建",
+        "items": [
+          {
+            "label": "图层…",
+            "command": "add-layer",
+            "accelerator": "CmdOrCtrl+Shift+N"
+          },
+          {
+            "label": "通过拷贝的图层",
+            "command": "add-layer-copy",
+            "accelerator": "CmdOrCtrl+J"
+          },
+          {
+            "label": "背景图层",
+            "command": "add-background"
+          }
+        ]
+      },
+      {
+        "label": "复制图层…",
+        "command": "duplicate-layer"
+      },
+      {
+        "type": "separator"
+      },
+      {
+        "label": "删除",
+        "items": [
+          {
+            "label": "图层",
+            "command": "delete-layer"
+          },
+          {
+            "label": "隐藏图层",
+            "command": "delete-hidden-layers"
+          }
+        ]
+      },
+      {
+        "type": "separator"
+      },
+      {
+        "label": "编组",
+        "command": "group-layers",
+        "accelerator": "CmdOrCtrl+G"
+      },
+      {
+        "label": "取消编组",
+        "command": "ungroup",
+        "accelerator": "Shift+CmdOrCtrl+G"
+      },
+      {
+        "label": "创建/释放剪贴蒙版",
+        "command": "toggle-clip"
+      },
+      {
+        "label": "锁定/解锁图层",
+        "command": "toggle-lock"
+      },
+      {
+        "label": "排列",
+        "items": [
+          {
+            "label": "置为顶层",
+            "command": "order-top"
+          },
+          {
+            "label": "上移一层",
+            "command": "order-up"
+          },
+          {
+            "label": "下移一层",
+            "command": "order-down"
+          },
+          {
+            "label": "置为底层",
+            "command": "order-bottom"
+          }
+        ]
+      },
+      {
+        "type": "separator"
+      },
+      {
+        "label": "向下合并",
+        "command": "merge-down",
+        "accelerator": "CmdOrCtrl+E"
+      },
+      {
+        "label": "合并可见图层",
+        "command": "merge-visible",
+        "accelerator": "CmdOrCtrl+Shift+E"
+      },
+      {
+        "label": "拼合图像",
+        "command": "flatten"
+      },
+      {
+        "type": "separator"
+      },
+      {
+        "label": "栅格化",
+        "items": [
+          {
+            "label": "图层",
+            "command": "rasterize"
+          },
+          {
+            "label": "文字",
+            "command": "rasterize-text"
+          }
+        ]
+      },
+      {
+        "type": "separator"
+      },
+      {
+        "label": "图层样式",
+        "items": [
+          {
+            "label": "投影 / 外发光 / 描边…",
+            "command": "layer-style"
+          }
+        ]
+      },
+      {
+        "type": "separator"
+      },
+      {
+        "label": "图层蒙版",
+        "items": [
+          {
+            "label": "显示全部",
+            "command": "mask-reveal"
+          },
+          {
+            "label": "隐藏全部",
+            "command": "mask-hide"
+          },
+          {
+            "label": "删除蒙版",
+            "command": "mask-delete"
+          },
+          {
+            "label": "应用蒙版",
+            "command": "mask-apply"
+          }
+        ]
+      },
+      {
+        "type": "separator"
+      },
+      {
+        "label": "新建调整图层",
+        "items": [
+          {
+            "label": "亮度/对比度",
+            "command": "adj-layer:brightness-contrast"
+          },
+          {
+            "label": "色阶",
+            "command": "adj-layer:levels"
+          },
+          {
+            "label": "曲线",
+            "command": "adj-layer:curves"
+          },
+          {
+            "label": "曝光度",
+            "command": "adj-layer:exposure"
+          },
+          {
+            "label": "自然饱和度",
+            "command": "adj-layer:vibrance"
+          },
+          {
+            "label": "色相/饱和度",
+            "command": "adj-layer:hue-saturation"
+          },
+          {
+            "label": "色彩平衡",
+            "command": "adj-layer:color-balance"
+          },
+          {
+            "label": "黑白",
+            "command": "adj-layer:black-white"
+          },
+          {
+            "label": "照片滤镜",
+            "command": "adj-layer:photo-filter"
+          },
+          {
+            "label": "反相",
+            "command": "adj-layer:invert"
+          },
+          {
+            "label": "阈值",
+            "command": "adj-layer:threshold"
+          },
+          {
+            "label": "色调分离",
+            "command": "adj-layer:posterize"
+          },
+          {
+            "label": "渐变映射",
+            "command": "adj-layer:gradient-map"
+          },
+          {
+            "label": "通道混合器",
+            "command": "adj-layer:channel-mixer"
+          },
+          {
+            "label": "可选颜色",
+            "command": "adj-layer:selective-color"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "label": "文字",
+    "items": [
+      {
+        "label": "字符面板",
+        "command": "toggle-panel:character"
+      },
+      {
+        "label": "段落面板",
+        "command": "toggle-panel:paragraph"
+      },
+      {
+        "type": "separator"
+      },
+      {
+        "label": "点文本 ↔ 段落文本",
+        "command": "point-paragraph"
+      },
+      {
+        "label": "栅格化文字图层",
+        "command": "rasterize-text"
+      },
+      {
+        "type": "separator"
+      },
+      {
+        "label": "文字变形…",
+        "command": "warp-text"
+      }
+    ]
+  },
+  {
+    "label": "选择",
+    "items": [
+      {
+        "label": "全部",
+        "command": "select-all",
+        "accelerator": "CmdOrCtrl+A"
+      },
+      {
+        "label": "取消选择",
+        "command": "deselect",
+        "accelerator": "CmdOrCtrl+D"
+      },
+      {
+        "label": "重新选择",
+        "command": "reselect"
+      },
+      {
+        "label": "反选",
+        "command": "invert-selection",
+        "accelerator": "CmdOrCtrl+Shift+I"
+      },
+      {
+        "type": "separator"
+      },
+      {
+        "label": "色彩范围…",
+        "command": "color-range"
+      },
+      {
+        "type": "separator"
+      },
+      {
+        "label": "修改",
+        "items": [
+          {
+            "label": "边界…",
+            "command": "border-selection"
+          },
+          {
+            "label": "平滑…",
+            "command": "smooth-selection"
+          },
+          {
+            "label": "扩展…",
+            "command": "expand-selection"
+          },
+          {
+            "label": "收缩…",
+            "command": "contract-selection"
+          },
+          {
+            "label": "羽化…",
+            "command": "feather",
+            "accelerator": "CmdOrCtrl+Alt+D"
+          }
+        ]
+      },
+      {
+        "type": "separator"
+      },
+      {
+        "label": "扩大选取",
+        "command": "grow-selection"
+      },
+      {
+        "label": "选取相似",
+        "command": "similar-selection"
+      },
+      {
+        "label": "变换选区",
+        "command": "transform-selection"
+      },
+      {
+        "type": "separator"
+      },
+      {
+        "label": "存储选区",
+        "command": "save-selection"
+      },
+      {
+        "label": "载入选区",
+        "command": "load-selection"
+      }
+    ]
+  },
+  {
+    "label": "滤镜",
+    "items": [
+      {
+        "label": "液化…",
+        "command": "liquify",
+        "accelerator": "Shift+CmdOrCtrl+X"
+      },
+      {
+        "type": "separator"
+      },
+      {
+        "label": "Camera Raw 滤镜…",
+        "command": "camera-raw"
+      },
+      {
+        "label": "模糊",
+        "items": [
+          {
+            "label": "高斯模糊…",
+            "command": "filter-gaussian"
+          },
+          {
+            "label": "动感模糊…",
+            "command": "filter-motion"
+          },
+          {
+            "label": "方框模糊…",
+            "command": "filter-box-blur"
+          }
+        ]
+      },
+      {
+        "label": "锐化",
+        "items": [
+          {
+            "label": "USM 锐化…",
+            "command": "filter-usm"
+          },
+          {
+            "label": "锐化",
+            "command": "filter-sharpen"
+          }
+        ]
+      },
+      {
+        "type": "separator"
+      },
+      {
+        "label": "杂色",
+        "items": [
+          {
+            "label": "添加杂色…",
+            "command": "filter-noise"
+          },
+          {
+            "label": "中间值…",
+            "command": "filter-median"
+          },
+          {
+            "label": "去斑",
+            "command": "filter-despeckle"
+          },
+          {
+            "label": "减少杂色…",
+            "command": "filter-reduce-noise"
+          }
+        ]
+      },
+      {
+        "label": "像素化",
+        "items": [
+          {
+            "label": "马赛克…",
+            "command": "filter-mosaic"
+          },
+          {
+            "label": "点状化…",
+            "command": "filter-pointillize"
+          },
+          {
+            "label": "铜版画…",
+            "command": "filter-mezzotint"
+          }
+        ]
+      },
+      {
+        "label": "风格化",
+        "items": [
+          {
+            "label": "浮雕效果…",
+            "command": "filter-emboss"
+          },
+          {
+            "label": "查找边缘",
+            "command": "filter-find-edges"
+          },
+          {
+            "label": "风…",
+            "command": "filter-wind"
+          }
+        ]
+      },
+      {
+        "label": "扭曲",
+        "items": [
+          {
+            "label": "波纹…",
+            "command": "filter-ripple"
+          },
+          {
+            "label": "球面化…",
+            "command": "filter-spherize"
+          },
+          {
+            "label": "挤压…",
+            "command": "filter-pinch"
+          }
+        ]
+      },
+      {
+        "label": "渲染",
+        "items": [
+          {
+            "label": "云彩",
+            "command": "filter-clouds"
+          },
+          {
+            "label": "分层云彩",
+            "command": "filter-difference-clouds"
+          },
+          {
+            "label": "镜头光晕…",
+            "command": "filter-lens-flare"
+          }
+        ]
+      },
+      {
+        "type": "separator"
+      },
+      {
+        "label": "其它",
+        "items": [
+          {
+            "label": "高反差保留…",
+            "command": "filter-highpass"
+          },
+          {
+            "label": "位移…",
+            "command": "filter-offset"
+          },
+          {
+            "label": "最大值…",
+            "command": "filter-maximum"
+          },
+          {
+            "label": "最小值…",
+            "command": "filter-minimum"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "label": "3D",
+    "items": [
+      {
+        "label": "从图层新建 3D 凸出",
+        "disabled": true
+      },
+      {
+        "label": "从文件新建 3D 图层",
+        "disabled": true
+      }
+    ]
+  },
+  {
+    "label": "视图",
+    "items": [
+      {
+        "label": "放大",
+        "command": "zoom-in",
+        "accelerator": "CmdOrCtrl+="
+      },
+      {
+        "label": "缩小",
+        "command": "zoom-out",
+        "accelerator": "CmdOrCtrl+-"
+      },
+      {
+        "type": "separator"
+      },
+      {
+        "label": "按屏幕大小缩放",
+        "command": "fit-screen",
+        "accelerator": "CmdOrCtrl+0"
+      },
+      {
+        "label": "100%",
+        "command": "zoom-100",
+        "accelerator": "CmdOrCtrl+1"
+      },
+      {
+        "type": "separator"
+      },
+      {
+        "label": "标尺",
+        "command": "toggle-rulers",
+        "accelerator": "CmdOrCtrl+R"
+      },
+      {
+        "label": "显示",
+        "items": [
+          {
+            "label": "网格",
+            "command": "toggle-grid"
+          },
+          {
+            "label": "参考线",
+            "command": "toggle-guides"
+          }
+        ]
+      },
+      {
+        "type": "separator"
+      },
+      {
+        "label": "清除参考线",
+        "command": "clear-guides"
+      },
+      {
+        "label": "对齐",
+        "command": "toggle-snap"
+      }
+    ]
+  },
+  {
+    "label": "窗口",
+    "items": [
+      {
+        "label": "工作区",
+        "items": [
+          {
+            "label": "复位",
+            "command": "reset-workspace"
+          }
+        ]
+      },
+      {
+        "type": "separator"
+      },
+      {
+        "label": "图层",
+        "command": "toggle-panel:layers"
+      },
+      {
+        "label": "历史记录",
+        "command": "toggle-panel:history"
+      },
+      {
+        "label": "颜色",
+        "command": "toggle-panel:color"
+      },
+      {
+        "label": "调整",
+        "command": "toggle-panel:adjustments"
+      },
+      {
+        "label": "属性",
+        "command": "toggle-panel:properties"
+      },
+      {
+        "label": "直方图",
+        "command": "toggle-panel:histogram"
+      },
+      {
+        "label": "导航器",
+        "command": "toggle-panel:navigator"
+      },
+      {
+        "label": "色板",
+        "command": "toggle-panel:swatches"
+      },
+      {
+        "label": "通道",
+        "command": "toggle-panel:channels"
+      },
+      {
+        "label": "字符",
+        "command": "toggle-panel:character"
+      },
+      {
+        "label": "段落",
+        "command": "toggle-panel:paragraph"
+      },
+      {
+        "label": "路径",
+        "command": "toggle-panel:paths"
+      },
+      {
+        "label": "动作",
+        "command": "toggle-panel:actions"
+      },
+      {
+        "label": "工具预设",
+        "command": "toggle-panel:presets"
+      }
+    ]
+  },
+  {
+    "label": "帮助",
+    "items": [
+      {
+        "label": "键盘快捷键…",
+        "command": "shortcuts"
+      },
+      {
+        "type": "separator"
+      },
+      {
+        "label": "下载源代码 (ZIP)",
+        "command": "download-source"
+      },
+      {
+        "label": "关于 PS-Editor",
+        "command": "about"
+      }
+    ]
+  }
+]

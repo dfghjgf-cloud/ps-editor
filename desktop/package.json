@@ -1,0 +1,19 @@
+{
+  "name": "ps-editor-desktop",
+  "private": true,
+  "version": "1.0.0",
+  "main": "dist/main.js",
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "dev": "npm run build && cross-env PS_DEV_URL=http://localhost:3000 electron dist/main.js",
+    "dist": "npm run build && electron-builder --config electron-builder.yml",
+    "start": "electron dist/main.js"
+  },
+  "devDependencies": {
+    "electron": "^33.0.0",
+    "electron-builder": "^25.1.8",
+    "typescript": "^5.5.0",
+    "cross-env": "^7.0.3",
+    "@types/node": "^22.0.0"
+  }
+}

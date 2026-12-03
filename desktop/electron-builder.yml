@@ -1,0 +1,53 @@
+# desktop/electron-builder.yml — PS-Editor Windows 打包配置（spec 第三阶段.7）
+# 产物：release/ 下 NSIS 安装包（PS-Editor Setup x.y.z.exe）+ portable 便携版（PS-Editor x.y.z.exe）
+# 说明：extraResources 依赖仓库根目录 out/（由 BUILD_TARGET=desktop 的 next 静态导出生成，见 desktop/README.md）
+
+appId: com.pseditor.app
+productName: PS-Editor
+copyright: PS-Editor
+
+directories:
+  output: release
+
+# asar 包内只放编译产物（主进程 + preload）
+asar: true
+files:
+  - dist/**/*
+
+# 打包时拷入资源：
+#   renderer/  —— 根目录 next 静态导出 out/（生产模式窗口加载 resources/renderer/index.html）
+#   menu-model.json —— scripts/sync-menu.ts 生成的原生菜单模型（主进程启动时读取）
+extraResources:
+  - from: ../out
+    to: renderer
+  - from: menu-model.json
+    to: menu-model.json
+
+win:
+  target:
+    - target: nsis
+    - target: portable
+  # 可选图标：若无 build/icon.png，electron-builder 自动回退默认图标（见 desktop/README.md 已知限制）
+  icon: build/icon.png
+
+nsis:
+  oneClick: false
+  allowToChangeInstallationDirectory: true
+  perMachine: false
+
+# 文件关联（spec M2/M14：.pse 工程文件关联注册）
+fileAssociations:
+  - ext: pse
+    name: PS-Editor 工程文件
+    description: PS-Editor 工程文件
+    role: Editor
+
+# 自动更新占位（spec 第三阶段.7）：接入 electron-updater 时将 url 替换为真实更新服务器
+publish:
+  provider: generic
+  url: https://example.com/updates/
+
+# 原生模块说明（spec 第三阶段.4：重度像素运算用 Rust 编译 .node，按 Electron ABI 预编译）：
+# 未来接入 napi-rs 原生模块时，用 electron-rebuild 或 prebuild-install 按 electron ABI 重编：
+#   npx electron-rebuild -f -w <module>
+# 或在依赖包内提供 prebuilt 二进制（nativeRebuild 默认开启）。
