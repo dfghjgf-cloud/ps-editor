@@ -1,6 +1,13 @@
 @import "tailwindcss";
 @import "tw-animate-css";
 
+/* Tailwind v4 使用 CSS-first 配置：扫描路径必须用 @source 显式声明。
+   本项目代码在 src/ 下，默认扫描（项目根）会漏掉全部组件类名。 */
+@source "../app";
+@source "../components";
+@source "../hooks";
+@source "../lib";
+
 @custom-variant dark (&:is(.dark *));
 
 @theme inline {

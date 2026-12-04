@@ -2,7 +2,7 @@
  * scripts/sync-menu.ts — 生成桌面壳原生菜单模型 desktop/menu-model.json
  *
  * 本模型镜像 src/components/editor/MenuBar.tsx 菜单树；MenuBar 变更后运行
- * `bun scripts/sync-menu.ts` 同步。不 import src/（避免打包/别名问题），菜单树为静态镜像。
+ * `node --experimental-strip-types scripts/sync-menu.ts` 同步。不 import src/（避免打包/别名问题），菜单树为静态镜像。
  *
  * 生成规则：
  *   1. 忠实镜像 MenuBar.tsx 的 11 个主菜单（文件/编辑/图像/图层/文字/选择/滤镜/3D/视图/窗口/帮助）；
@@ -22,7 +22,13 @@
  *     动态列表由渲染进程面板/对话框承接（已知限制，见 docs/ELECTRON.md）。
  */
 import { writeFileSync } from 'fs'
-import { join } from 'path'
+import { join, dirname } from 'path'
+import { fileURLToPath } from 'url'
+
+// 本脚本以 ESM 执行（node --experimental-strip-types / "type":"module" 环境），
+// `__dirname` 在 ESM 作用域中不存在 —— 曾因此在本项目从 bun 迁移到 npm 后直接
+// 抛 `ReferenceError: __dirname is not defined in ES module scope`，菜单模型无法再生成。
+const __dirname = dirname(fileURLToPath(import.meta.url))
 
 /** 单个菜单条目 */
 interface MenuItemModel {
@@ -87,9 +93,13 @@ const MENU_MODEL: MenuModel[] = [
       item('置入嵌入对象…', 'place'),
       sep(), // 灰置省略：置入链接对象
       item('存储', 'save', 'CmdOrCtrl+S'),
-      item('存储为…', 'save', 'CmdOrCtrl+Shift+S'),
+      // 「存储为」必须用 save-as：此前误写成 'save'，导致菜单里出现两个同 command 的项，
+      // 桌面壳转发时无法区分，用户点「存储为」实际执行的是「存储」（无对话框）。
+      item('存储为…', 'save-as', 'CmdOrCtrl+Shift+S'),
       sep(), // 灰置省略：恢复
-      item('快速导出为 PNG', 'export'),
+      // 「快速导出为 PNG」必须用 export-png：此前误写成 'export'，两个菜单项命令相同，
+      // 点「快速导出」实际弹的是「导出为」对话框（多一步选择）。
+      item('快速导出为 PNG', 'export-png'),
       item('导出为…', 'export'),
       sep(),
       item('关闭', 'close-doc'),

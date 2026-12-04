@@ -3,9 +3,10 @@
 /**
  * MenuBar.tsx — 11 个主菜单全量树（对照 spec/menus.md）
  */
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { useEditor } from '@/lib/editor/store'
-import { getRecentFiles } from '@/lib/editor/persistence'
+import { getRecentFiles, type RecentFile } from '@/lib/editor/persistence'
+import { getActiveLayer } from '@/lib/editor/layerTree'
 import { ADJUSTMENTS } from '@/lib/editor/types'
 import type { AdjustmentKind } from '@/lib/editor/types'
 import {
@@ -54,7 +55,22 @@ function Grayed({ label, reason }: { label: string; reason?: string }) {
 
 export function MenuBar() {
   const runCommand = useEditor(s => s.runCommand)
-  const [recentFiles] = useState(() => getRecentFiles())
+  // P2-34：最近文件曾是 useState(() => getRecentFiles()) —— 只在挂载时读一次，
+  // 之后新保存/导出的文档不会出现。现在改为菜单打开时刷新（见 openMenu）。
+  const [recentFiles, setRecentFiles] = useState<RecentFile[]>(() => getRecentFiles())
+  const [openMenuId, setOpenMenuId] = useState<string | null>(null)
+
+  /**
+   * Radix Menubar 的 value 是「当前打开的菜单 id」（空串 = 全部关闭）。
+   * 每次「文件」菜单打开都重读一次最近文件：刚保存/导出的文档立即可见。
+   * 放在 effect 里而不是渲染期，既 SSR 安全，也不会每帧读 localStorage。
+   */
+  const onMenubarValueChange = (v: string): void => {
+    setOpenMenuId(v === '' ? null : v)
+  }
+  useEffect(() => {
+    if (openMenuId === 'file') setRecentFiles(getRecentFiles())
+  }, [openMenuId])
   const openDialog = useEditor(s => s.openDialog)
   const togglePanel = useEditor(s => s.togglePanel)
   const resetWorkspace = useEditor(s => s.resetWorkspace)
@@ -63,7 +79,12 @@ export function MenuBar() {
   const savedSelections = savedSelectionsRaw ?? EMPTY_SAVED
   const hasSelection = useEditor(s => !!s.docs.find(d => d.id === s.activeDocId)?.selection)
   const hasDocs = useEditor(s => s.docs.length > 0)
-  const activeKind = useEditor(s => { const d = s.docs.find(d => d.id === s.activeDocId); return d?.layers.find(l => l.id === d.activeLayerId)?.kind ?? null })
+  // 组内递归：曾用 doc.layers.find 只查顶层，图层组内的文字/调整层会让「文字」「图层样式」等
+  // 菜单项误判为不可用（灰置）
+  const activeKind = useEditor(s => {
+    const d = s.docs.find(x => x.id === s.activeDocId)
+    return d ? (getActiveLayer(d)?.kind ?? null) : null
+  })
   const tool = useEditor(s => s.tool)
   const showGuides = useEditor(s => s.showGuides)
   const toggleGuides = useEditor(s => s.toggleGuides)
@@ -73,10 +94,14 @@ export function MenuBar() {
   return (
     <div className="flex items-center h-8 px-1 bg-[#1b1b1b] border-b border-neutral-800 text-[12px] text-neutral-300 select-none" data-testid="menubar">
       <span className="px-2 font-semibold text-neutral-400 tracking-wide">PS-Editor</span>
-      <Menubar className="border-none bg-transparent h-full min-h-0">
+      {/* 非受控：只旁听 onValueChange 记录哪个菜单开着（Radix 自己管开合状态，
+          受控 value 一旦与内部状态不同步会让菜单打不开）。 */}
+      <Menubar className="border-none bg-transparent h-full min-h-0" onValueChange={onMenubarValueChange}>
         {/* 文件 */}
-        <MenubarMenu>
-          <MenubarTrigger className="text-[12px] px-2">文件(F)</MenubarTrigger>
+        <MenubarMenu value="file">
+          {/* onPointerDown 里也刷新一次：Radix 的 composeEventHandlers 先执行本回调，
+              保证即使 onValueChange 因 value 未变（菜单已开→再点）而不触发，列表也是新的。 */}
+          <MenubarTrigger className="text-[12px] px-2" onPointerDown={() => setRecentFiles(getRecentFiles())}>文件(F)</MenubarTrigger>
           <MenubarContent align="start" className="bg-[#2b2b2b] border-neutral-700 text-neutral-200 text-[12px]">
             <DocItem id="file-new" cmd="new-doc" label="新建…                    Ctrl+N" />
             <DocItem id="file-open" cmd="open" label="打开…                    Ctrl+O" />
@@ -86,13 +111,30 @@ export function MenuBar() {
               <MenubarSubContent className="bg-[#2b2b2b] border-neutral-700 text-neutral-200 text-[12px]">
                 {recentFiles.length === 0 ? (
                   <MenubarItem disabled>（暂无记录）</MenubarItem>
-                ) : recentFiles.map(r => (
-                  <MenubarItem key={`${r.kind}-${r.name}-${r.at}`} disabled={r.kind !== 'project'} title={r.kind !== 'project' ? '图像文件需重新从磁盘选择' : undefined}
-                    onSelect={() => { void r; notify('info', 'Web 版无法按路径自动打开工程文件', '请通过 文件▸打开 选择该文件') }}>
-                    {r.name}
-                    <span className="ml-4 text-neutral-500 text-[10px]">{r.kind === 'project' ? '工程' : '图像'}</span>
-                  </MenubarItem>
-                ))}
+                ) : (
+                  <>
+                    {recentFiles.map(r => (
+                      // P2-35：不留可点击的死 UI。
+                      // 最近记录只存了 name/kind/at（见 persistence.addRecentFile 的三个
+                      // 调用点），**既没有路径也没有文件内容**，Web 版无从据此重开，
+                      // 因此禁用并在 title 里说明替代路径。
+                      // 桌面版真正可用的「打开最近文件」由 Electron 主进程的原生菜单提供
+                      // （带路径与字节，见 desktop/electron/main.ts 的 ps:open-recent-file）。
+                      <MenubarItem
+                        key={`${r.kind}-${r.name}-${r.at}`}
+                        disabled
+                        title="Web 版不保存文件路径，无法直接重开；请用下方「从磁盘选择…」重新打开"
+                      >
+                        {r.name}
+                        <span className="ml-4 text-neutral-500 text-[10px]">{r.kind === 'project' ? '工程' : '图像'}</span>
+                      </MenubarItem>
+                    ))}
+                    {/* 把「不能重开」这件事变成可操作的一步，而不是留一排灰项 */}
+                    <MenubarItem onSelect={() => runCommand('open')}>
+                      <span className="text-[11px] text-sky-400">从磁盘选择文件…</span>
+                    </MenubarItem>
+                  </>
+                )}
               </MenubarSubContent>
             </MenubarSub>
             <Sep />
@@ -177,7 +219,8 @@ export function MenuBar() {
               </MenubarSubContent>
             </MenubarSub>
             <DocItem id="img-crop-sel" cmd="crop-to-selection" label="裁剪（到选区）" disabled={!hasDocs || !hasSelection} />
-            <DocItem id="img-trim" cmd="trim" label="裁切…" disabled={!hasDocs} />
+            {/* 带省略号的菜单项应弹参数对话框；runCommand('trim') 会直接以默认容差执行 */}
+            <DocItem id="img-trim" label="裁切…" disabled={!hasDocs} onClick={() => openDialog('trim')} />
             <Sep />
             <DocItem id="img-auto-tone" cmd="auto-tone" label="自动色调" disabled={!hasDocs} />
             <DocItem id="img-auto-contrast" cmd="auto-contrast" label="自动对比度" disabled={!hasDocs} />
@@ -187,7 +230,12 @@ export function MenuBar() {
               <MenubarSubTrigger>调整</MenubarSubTrigger>
               <MenubarSubContent className="bg-[#2b2b2b] border-neutral-700 text-neutral-200 text-[12px]">
                 {ADJUSTMENTS.map(a => (
-                  <MenubarItem key={a.kind} onSelect={() => runCommand('adj-direct', { kind: a.kind })} disabled={!hasDocs}>
+                  <MenubarItem
+                    key={a.kind}
+                    // 渐变映射需要自定义双色，走专用对话框（否则该对话框永远不可达）
+                    onSelect={() => a.kind === 'gradient-map' ? openDialog('gradient-map-cfg') : runCommand('adj-direct', { kind: a.kind })}
+                    disabled={!hasDocs}
+                  >
                     {a.label}
                   </MenubarItem>
                 ))}

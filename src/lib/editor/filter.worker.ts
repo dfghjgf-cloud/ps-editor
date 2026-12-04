@@ -30,8 +30,9 @@ self.onmessage = (e: MessageEvent<FilterWorkerRequest>) => {
   const { reqId, op, width, height, buffer, maskBuffer, params } = e.data
   try {
     const data = new Uint8ClampedArray(buffer)
-    // 带选区时先留存原值（滤镜原地改写 data）
-    const orig = maskBuffer ? new Uint8ClampedArray(buffer) : null
+    // 带选区时先留存原值。必须**深拷贝**：new Uint8ClampedArray(buffer) 是视图，
+    // 与 data 共享同一 ArrayBuffer，滤镜原地改写会让 orig 同步被改，遮罩混合失效。
+    const orig = maskBuffer ? new Uint8ClampedArray(buffer.slice(0)) : null
     const okOp = applyFilterOp(op, data, width, height, params)
     if (!okOp) {
       ;(self as unknown as Worker).postMessage({ reqId, ok: false, error: `未知滤镜 ${op}` } satisfies FilterWorkerResponse)

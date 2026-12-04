@@ -6,11 +6,13 @@
 import { useEffect, useRef, useState } from 'react'
 import { useEditor } from '@/lib/editor/store'
 import type { AdjustmentKind, CurvePoint } from '@/lib/editor/types'
+import { ADJUSTMENTS } from '@/lib/editor/types'
 import { Slider } from '@/components/ui/slider'
 import { Input } from '@/components/ui/input'
 import { Button } from '@/components/ui/button'
 import { buildCurveLut } from '@/lib/editor/adjustments'
 import { cn } from '@/lib/utils'
+import { getActiveLayer } from '@/lib/editor/layerTree'
 
 interface ParamDef { key: string; label: string; min: number; max: number; step?: number }
 const PARAM_DEFS: Record<AdjustmentKind, ParamDef[]> = {
@@ -183,8 +185,13 @@ export function PropertiesPanel() {
   const commitAdjustParams = useEditor(s => s.commitAdjustParams)
   const [curveLocal, setCurveLocal] = useState<CurvePoint[] | null>(null)
 
+  const activeLayerId = doc?.activeLayerId ?? null
+  // 切换图层时必须清空本地曲线草稿，否则会显示上一个图层的曲线
+  useEffect(() => { setCurveLocal(null) }, [activeLayerId])
+
   if (!doc) return <div className="p-3 text-[11px] text-neutral-500">未打开文档</div>
-  const layer = doc.layers.find(l => l.id === doc.activeLayerId)
+  // 组内递归：曾用 doc.layers.find 只查顶层，选中组内图层时属性面板恒提示「未选中图层」
+  const layer = getActiveLayer(doc)
 
   if (!layer) return <div className="p-3 text-[11px] text-neutral-500">未选中图层</div>
 
@@ -233,9 +240,11 @@ export function PropertiesPanel() {
           size="sm"
           className="h-6 text-[11px] border-neutral-600 self-start"
           onClick={() => {
-            // 复位为默认
-            const defaults: Record<string, number> = { brightness: 0, contrast: 0 }
-            setAdjustParams(layer.id, defaults)
+            // 复位为**该调整类型**的默认值（曾硬编码 brightness/contrast，
+            // 对色阶/色相饱和度等既无效又会污染 params 写入无关键）
+            const meta = ADJUSTMENTS.find(a => a.kind === layer.adjustment)
+            if (meta) setAdjustParams(layer.id, { ...meta.defaults })
+            setCurveLocal(null)
             commitAdjustParams(layer.id)
           }}
         >复位参数</Button>

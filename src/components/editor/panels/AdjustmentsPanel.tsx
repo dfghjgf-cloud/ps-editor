@@ -40,7 +40,8 @@ export function AdjustmentsPanel() {
           data-testid={`adj-${a.kind}`}
         >
           <span>{ICONS[a.kind]}</span>
-          <span className="text-[8px] leading-none text-neutral-400 truncate max-w-full px-0.5">{a.label.replace('/', '/')}</span>
+          {/* 面板宽度有限：长标签取「/」前的主名称（原先是 replace('/','/') 恒等操作） */}
+          <span className="text-[8px] leading-none text-neutral-400 truncate max-w-full px-0.5">{a.label.split('/')[0]}</span>
         </button>
       ))}
     </div>

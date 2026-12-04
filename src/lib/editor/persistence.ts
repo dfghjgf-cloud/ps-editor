@@ -23,7 +23,10 @@ export interface SnapshotRecord extends SessionPayload {
 }
 
 // ---------- IndexedDB ----------
-function openDB(): Promise<IDBDatabase | null> {
+/** 连接缓存：每次 autosave 都重新 indexedDB.open 会累积句柄与开销 */
+let dbPromise: Promise<IDBDatabase | null> | null = null
+
+function _openDB(): Promise<IDBDatabase | null> {
   if (typeof indexedDB === 'undefined') return Promise.resolve(null)
   return new Promise((resolve) => {
     try {
@@ -38,6 +41,11 @@ function openDB(): Promise<IDBDatabase | null> {
       resolve(null)
     }
   })
+}
+
+function openDB(): Promise<IDBDatabase | null> {
+  if (dbPromise === null) dbPromise = _openDB()
+  return dbPromise
 }
 
 async function idbAll(): Promise<SnapshotRecord[]> {
@@ -198,6 +206,10 @@ export function getRecentFiles(): RecentFile[] {
 }
 
 // ---------- 恢复提示 ----------
-export function shouldOfferRestore(hasDocs: boolean): boolean {
-  return !hasDocs && !wasCleanExit()
+/**
+ * 是否应提示「恢复上次会话」。
+ * 注意：调用方必须在**判断之后**才 clearCleanExit()，否则 wasCleanExit() 恒为 false。
+ */
+export function shouldOfferRestore(hasDocs: boolean, cleanExit: boolean): boolean {
+  return !hasDocs && !cleanExit
 }

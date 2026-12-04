@@ -88,19 +88,33 @@ export function ToolBox() {
   const cycleGroupTool = useEditor(s => s.cycleGroupTool)
   const [flyout, setFlyout] = useState<{ group: ToolId[]; cellIndex: number } | null>(null)
   const longPressTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const pressOriginRef = useRef<{ x: number; y: number } | null>(null)
   // 长按展开 flyout 后吞掉本次 click，避免顺带切换工具（整改任务书 4.3）
   const suppressClickRef = useRef(false)
   const quickMaskActive = useEditor(st => st.quickMask.active)
   const rootRef = useRef<HTMLDivElement>(null)
   const [singleColumn, setSingleColumn] = useState(false)
 
+  // mousedown 关闭 flyout：只依赖 []，通过 ref 读最新 flyout，避免每次切工具都重挂监听
+  const flyoutRef = useRef<{ group: ToolId[]; cellIndex: number } | null>(null)
+  flyoutRef.current = flyout
   useEffect(() => {
     const close = (e: MouseEvent) => {
+      if (flyoutRef.current === null) return
       if (rootRef.current && !rootRef.current.contains(e.target as Node)) setFlyout(null)
     }
-    // flyout 键盘支持：Esc 关闭 / 方向键在组内切换（整改任务书 4.3）
+    document.addEventListener('mousedown', close)
+    return () => document.removeEventListener('mousedown', close)
+  }, [])
+
+  // flyout 键盘支持：Esc 关闭 / 方向键在组内切换（整改任务书 4.3）
+  // 依赖里不能放 tool：tool 每次切换都变 → 每次切工具都重挂 keydown 监听。
+  // 改用 ref 读最新 tool，effect 只在 flyout 开关时挂载/卸载。
+  const toolRef = useRef(tool)
+  toolRef.current = tool
+  useEffect(() => {
+    if (!flyout) return
     const onKey = (e: KeyboardEvent) => {
-      if (!flyout) return
       if (e.key === 'Escape') {
         setFlyout(null)
         e.preventDefault()
@@ -108,19 +122,15 @@ export function ToolBox() {
       }
       if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
         const ids = flyout.group
-        const idx = ids.indexOf(tool)
+        const idx = ids.indexOf(toolRef.current)
         const next = e.key === 'ArrowDown' ? (idx + 1) % ids.length : (idx - 1 + ids.length) % ids.length
         setTool(ids[next])
         e.preventDefault()
       }
     }
-    document.addEventListener('mousedown', close)
     document.addEventListener('keydown', onKey)
-    return () => {
-      document.removeEventListener('mousedown', close)
-      document.removeEventListener('keydown', onKey)
-    }
-  }, [flyout, tool, setTool])
+    return () => document.removeEventListener('keydown', onKey)
+  }, [flyout, setTool])
 
   const groupCell = (group: ToolId[], cellIndex: number) => {
     const active = group.includes(tool) ? tool : group[0]
@@ -144,8 +154,9 @@ export function ToolBox() {
               setFlyout(null)
               return
             }
-            if (group.length > 1 && group.includes(tool) && group[0] !== tool) setTool(group[0])
-            else if (group.length > 1) cycleGroupTool(group)
+            // PS 语义：单击当前组内的工具格 = 循环到组内下一个工具
+            // （曾对组内非首工具单击时跳回 group[0]，与循环语义矛盾）
+            if (group.length > 1) cycleGroupTool(group)
             else setTool(group[0])
             setFlyout(null)
           }}
@@ -155,6 +166,7 @@ export function ToolBox() {
           }}
           onMouseDown={(e) => {
             if (e.button === 0 && group.length > 1) {
+              pressOriginRef.current = { x: e.clientX, y: e.clientY }
               longPressTimer.current = setTimeout(() => {
                 suppressClickRef.current = true
                 setFlyout({ group, cellIndex })
@@ -167,8 +179,12 @@ export function ToolBox() {
               longPressTimer.current = null
             }
           }}
-          onMouseLeave={() => {
-            if (longPressTimer.current) {
+          onMouseMove={(e) => {
+            // 只有指针真正移出容差（>5px）才取消长按。
+            // 原先绑定 onMouseLeave，鼠标 1px 抖动就会让长按失败。
+            const o = pressOriginRef.current
+            if (!o || !longPressTimer.current) return
+            if (Math.hypot(e.clientX - o.x, e.clientY - o.y) > 5) {
               clearTimeout(longPressTimer.current)
               longPressTimer.current = null
             }

@@ -14,7 +14,7 @@ import { penState, polyLassoState, commitPen, commitPolyLasso, cancelPen, cancel
 import { notify } from '@/lib/editor/notify'
 import {
   saveSessionSnapshot, saveUiState, loadUiState, loadSessionSnapshots,
-  markCleanExit, clearCleanExit, shouldOfferRestore, type UiState,
+  markCleanExit, clearCleanExit, wasCleanExit, shouldOfferRestore, type UiState,
 } from '@/lib/editor/persistence'
 import { MenuBar } from './MenuBar'
 import { OptionsBar } from './OptionsBar'
@@ -73,16 +73,10 @@ function useKeyboard() {
           e.preventDefault()
           return
         }
-        if (e.key === 'Enter' && !isTypingTarget(e.target)) {
-          const btn = document.querySelector('[data-dialog-primary]') as HTMLButtonElement | null
-          if (btn) {
-            btn.click()
-            e.preventDefault()
-          }
-          return
-        }
         if (e.key === 'Enter') {
-          // 输入框内 Enter → 触发主按钮（表单回车语义）
+          // 输入框内/外 Enter 一律触发主按钮（表单回车语义）。
+          // 注意：不要拆成「非输入框」+「输入框」两个分支——两者代码完全相同，
+          // 后者会覆盖前者的语义，前者成为死代码。
           const btn = document.querySelector('[data-dialog-primary]') as HTMLButtonElement | null
           if (btn) btn.click()
           e.preventDefault()
@@ -294,7 +288,7 @@ export function Editor() {
       }
     })
     // 最近文件（主进程读文件后推送）：工程文件 → loadProject；图像 → 新文档
-    desktop.onOpenRecentFile((file) => {
+    const offRecent = desktop.onOpenRecentFile((file) => {
       const st = useEditor.getState()
       if (/\.pse$|\.json$/i.test(file.name)) {
         const json = atob(file.base64)
@@ -307,15 +301,21 @@ export function Editor() {
         img.src = `data:;base64,${file.base64}`
       }
     })
-    // 标题同步（未保存 *）
-    const unsubTitle = useEditor.subscribe((s) => {
-      const doc = s.docs.find(d => d.id === s.activeDocId)
-      const title = doc ? `${doc.dirty ? '*' : ''}${doc.name} — PS-Editor` : 'PS-Editor'
-      desktop.setTitle(title)
-      if (typeof document !== 'undefined') document.title = title
-    })
+    // 标题同步（未保存 *）——只订阅影响标题的标量，避免每帧绘制都重设标题
+    const unsubTitle = useEditor.subscribe(
+      s => {
+        const doc = s.docs.find(d => d.id === s.activeDocId)
+        return doc ? `${doc.dirty ? '*' : ''}${doc.name}` : ''
+      },
+      (title) => {
+        const full = title ? `${title} — PS-Editor` : 'PS-Editor'
+        desktop.setTitle(full)
+        if (typeof document !== 'undefined') document.title = full
+      },
+    )
     return () => {
       off()
+      offRecent()
       unsubTitle()
     }
   }, [])
@@ -331,12 +331,14 @@ export function Editor() {
     const ui = loadUiState()
     if (ui) applyUiState(ui)
     // 2) 未正常关闭 + 有自动快照 → 提示恢复（先不创建默认文档）
+    //    关键顺序：先读 cleanExit 标记再清除，否则 shouldOfferRestore 恒为 false（曾因此恢复功能完全失效）
+    const wasClean = wasCleanExit()
     clearCleanExit()
     let cancelled = false
     const boot = async (): Promise<void> => {
       const s0 = useEditor.getState()
       if (s0.docs.length > 0) return
-      if (shouldOfferRestore(true)) {
+      if (shouldOfferRestore(s0.docs.length > 0, wasClean)) {
         const snaps = await loadSessionSnapshots()
         if (cancelled) return
         if (snaps.length > 0) {

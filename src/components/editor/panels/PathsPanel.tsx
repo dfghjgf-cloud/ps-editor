@@ -48,9 +48,14 @@ export function PathsPanel() {
         <Button variant="ghost" size="sm" className="h-6 px-1.5 text-[10px]" disabled={!doc.activePathId} onClick={() => pathToSelection()} title="路径转为选区">建立选区</Button>
         <Button
           variant="ghost" size="sm" className="h-6 px-1.5 text-[10px]"
-          onClick={() => addPathContours([{ pts: [{ x: doc.width * 0.25, y: doc.height * 0.25 }, { x: doc.width * 0.75, y: doc.height * 0.25 }, { x: doc.width * 0.75, y: doc.height * 0.75 }, { x: doc.width * 0.25, y: doc.height * 0.75 }], closed: true }], '工作路径')}
-          title="新建矩形工作路径"
+          onClick={() => addPathContours([], '工作路径')}
+          title="新建空工作路径（PS 语义）"
         >新建</Button>
+        <Button
+          variant="ghost" size="sm" className="h-6 px-1.5 text-[10px]"
+          onClick={() => addPathContours([{ pts: [{ x: doc.width * 0.25, y: doc.height * 0.25 }, { x: doc.width * 0.75, y: doc.height * 0.25 }, { x: doc.width * 0.75, y: doc.height * 0.75 }, { x: doc.width * 0.25, y: doc.height * 0.75 }], closed: true }], '矩形路径')}
+          title="新建矩形工作路径"
+        >矩形</Button>
         <Button variant="ghost" size="sm" className="h-6 w-6 p-0 ml-auto" disabled={!doc.activePathId} onClick={() => doc.activePathId && deletePath(doc.activePathId)} title="删除路径">
           <Trash2 size={13} />
         </Button>

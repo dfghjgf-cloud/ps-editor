@@ -96,9 +96,15 @@ function PanelShell({ id, collapsed, height, dragOver, onToggle, onHeight, onDra
       dragHandleRef.current = null
       window.removeEventListener('pointermove', move)
       window.removeEventListener('pointerup', up)
+      // pointercancel/blur 兜底：拖拽中组件被卸载或指针被系统取消时，
+      // 只靠 pointerup 会让监听器永久留在 window 上。
+      window.removeEventListener('pointercancel', up)
+      window.removeEventListener('blur', up)
     }
     window.addEventListener('pointermove', move)
     window.addEventListener('pointerup', up)
+    window.addEventListener('pointercancel', up)
+    window.addEventListener('blur', up)
   }
 
   return (
@@ -116,7 +122,6 @@ function PanelShell({ id, collapsed, height, dragOver, onToggle, onHeight, onDra
             type="button"
             className="w-full h-7 px-2.5 flex items-center justify-between text-[11px] text-neutral-300 hover:bg-neutral-800/60"
             onClick={onToggle}
-            onDoubleClick={onToggle}
             aria-expanded={!collapsed}
             draggable
             onDragStart={() => onDragStart(id)}
@@ -181,9 +186,13 @@ export function PanelDock() {
       widthRef.current = null
       window.removeEventListener('pointermove', move)
       window.removeEventListener('pointerup', up)
+      window.removeEventListener('pointercancel', up)
+      window.removeEventListener('blur', up)
     }
     window.addEventListener('pointermove', move)
     window.addEventListener('pointerup', up)
+    window.addEventListener('pointercancel', up)
+    window.addEventListener('blur', up)
   }
 
   const handleDrop = (targetId: string): void => {

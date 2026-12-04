@@ -2,8 +2,8 @@
  * blend.test.ts — 27 种混合模式基准测试（整改任务书 8.5）
  * 断言各模式的关键锚点（0/128/255）符合通行定义。
  */
-import { describe, test, expect } from 'bun:test'
-import { blendColor } from '../src/lib/editor/blend'
+import { describe, test, expect } from './_expect.ts'
+import { blendColor } from '../src/lib/editor/blend.ts'
 
 const L = 255
 

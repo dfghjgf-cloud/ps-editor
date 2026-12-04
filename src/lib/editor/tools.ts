@@ -4,6 +4,7 @@
  */
 import type { Doc, Layer, ToolId } from './types'
 import type { EditorStore } from './store'
+import { getActiveLayer } from './layerTree'
 import {
   clamp, createCanvas, ctx2d, hexToRgb, rgbToHex
 } from './canvasUtil'
@@ -33,6 +34,22 @@ export function clearDragPreview(): void {
   dragPreview.pts = undefined
 }
 
+/**
+ * 点击式工具（多边形套索 / 钢笔）的「点回起点即闭合」判定容差（屏幕像素 → 文档像素）。
+ *
+ * 必须用 `zoom || 1` 而不是 `zoom ?? 1`：新建文档时 views[id].zoom 初始为 **0**
+ * （`newDoc` 里的待 fit 状态），`??` 只挡 null/undefined，0 会漏过去 →
+ * `8 / 0 = Infinity` → 任意位置的第二次点击都会被判为「回到起点」，
+ * 多边形套索与钢笔在多边形没画完时就立刻闭合，功能实际不可用。
+ * 同时下限钳到 ZOOM_MIN，避免极端缩放下容差爆炸。
+ */
+const CLOSE_TOL_PX = 8
+function closeTolerance(cx: CanvasContext): number {
+  const z = cx.store.views[cx.doc.id]?.zoom
+  const zoom = typeof z === 'number' && Number.isFinite(z) && z > 0 ? z : 1
+  return CLOSE_TOL_PX / Math.max(1 / 32, zoom)
+}
+
 // ---------- 点击式工具的持久状态（多边形套索 / 钢笔） ----------
 export interface PolyLassoState { pts: Array<{ x: number; y: number }>; op: 'replace' | 'add' | 'subtract' | 'intersect' }
 export interface PenState { pts: Array<{ x: number; y: number }> }
@@ -48,16 +65,16 @@ export function handlePolyLassoClick(cx: CanvasContext): void {
     dragPreview.type = 'poly'
     dragPreview.pts = polyLassoState.active.pts
     dragPreview.op = polyLassoState.active.op
-    cx.store.markDirty()
+    cx.store.repaint()
     return
   }
   const first = st.pts[0]
-  if (st.pts.length >= 3 && Math.hypot(cx.docX - first.x, cx.docY - first.y) < 8 / (cx.store.views[cx.doc.id]?.zoom ?? 1)) {
+  if (st.pts.length >= 3 && Math.hypot(cx.docX - first.x, cx.docY - first.y) < closeTolerance(cx)) {
     commitPolyLasso(cx.store, cx.doc)
     return
   }
   st.pts.push({ x: cx.docX, y: cx.docY })
-  cx.store.markDirty()
+  cx.store.repaint()
 }
 
 export function commitPolyLasso(store: EditorStore, doc: Doc): void {
@@ -69,7 +86,7 @@ export function commitPolyLasso(store: EditorStore, doc: Doc): void {
   const base = doc.selection ? doc.selection.mask : null
   const mask2 = base ? combine(base, mask, st.op, doc.width, doc.height) : mask
   store.setSelection(makeSelection(mask2, doc.width, doc.height, store.brush.featherPx))
-  store.markDirty()
+  store.repaint()
 }
 
 export function cancelPolyLasso(): void {
@@ -85,16 +102,16 @@ export function handlePenClick(cx: CanvasContext): void {
     dragPreview.active = true
     dragPreview.type = 'pen'
     dragPreview.pts = penState.active.pts
-    cx.store.markDirty()
+    cx.store.repaint()
     return
   }
   const first = st.pts[0]
-  if (st.pts.length >= 3 && Math.hypot(cx.docX - first.x, cx.docY - first.y) < 8 / (cx.store.views[cx.doc.id]?.zoom ?? 1)) {
+  if (st.pts.length >= 3 && Math.hypot(cx.docX - first.x, cx.docY - first.y) < closeTolerance(cx)) {
     commitPen(cx.store, cx.doc)
     return
   }
   st.pts.push({ x: cx.docX, y: cx.docY })
-  cx.store.markDirty()
+  cx.store.repaint()
 }
 
 export function commitPen(store: EditorStore, doc: Doc): void {
@@ -104,7 +121,7 @@ export function commitPen(store: EditorStore, doc: Doc): void {
   if (!st || st.pts.length < 2) return
   if (store.brush.penMode === 'shape') {
     // 形状模式：以前景色填充多边形
-    const node = doc.layers.find(l => l.id === doc.activeLayerId)
+    const node = getActiveLayer(doc)
     if (!node || node.kind !== 'pixel') {
       store.setStatusHint('钢笔（形状）需要像素图层')
       return
@@ -123,7 +140,7 @@ export function commitPen(store: EditorStore, doc: Doc): void {
   } else {
     store.addPathContours([{ pts: st.pts.map(p => ({ ...p })), closed: true }], '钢笔路径')
   }
-  store.markDirty()
+  store.repaint()
 }
 
 export function cancelPen(): void {
@@ -195,7 +212,7 @@ function stampSegment(
 /** 绘制目标（像素层 canvas 或蒙版）与颜色；锁定图层返回 null */
 function paintTarget(cx: CanvasContext): { canvas: HTMLCanvasElement; color: string; isMask: boolean } | null {
   const { doc } = cx
-  const l = doc.layers.find(x => x.id === doc.activeLayerId)
+  const l = getActiveLayer(doc)
   if (!l || l.kind !== 'pixel') return null
   if (l.locked) {
     cx.store.setStatusHint('图层已锁定，无法编辑')
@@ -278,10 +295,10 @@ function maskPaintSession(cx: CanvasContext, mode: 'add' | 'remove'): ToolSessio
     onMove: (c) => {
       paint(c.docX, c.docY)
       last = { x: c.docX, y: c.docY }
-      cx.store.markDirty()
+      cx.store.repaint()
     },
     onUp: () => {
-      cx.store.markDirty()
+      cx.store.repaint()
     },
   }
 }
@@ -343,7 +360,7 @@ export function beginToolSession(tool: ToolId, cx: CanvasContext): ToolSession |
 // ---------- 移动 ----------
 function moveSession(cx: CanvasContext): ToolSession {
   const { doc, store } = cx
-  const layer = doc.layers.find(l => l.id === doc.activeLayerId)
+  const layer = getActiveLayer(doc)
   if (layer && layer.locked) {
     store.setStatusHint('图层已锁定，无法移动')
     return { onMove: () => {}, onUp: () => {} }
@@ -368,7 +385,7 @@ function moveSession(cx: CanvasContext): ToolSession {
         if (f) {
           st.setTransformFloat({ ...f, x: floatBase.x + dx, y: floatBase.y + dy })
         }
-        st.markDirty()
+        st.repaint()
       } else if (layer && (layer.kind === 'pixel' || layer.kind === 'text')) {
         c.store.setLayerOffset(layer.id, Math.round(startOffset.x + dx), Math.round(startOffset.y + dy))
       }
@@ -409,7 +426,7 @@ function marqueeSession(cx: CanvasContext, shape: 'rect' | 'ellipse'): ToolSessi
       }
       dragPreview.x1 = x1
       dragPreview.y1 = y1
-      c.store.markDirty()
+      c.store.repaint()
     },
     onUp: (c) => {
       const { doc } = c
@@ -421,7 +438,7 @@ function marqueeSession(cx: CanvasContext, shape: 'rect' | 'ellipse'): ToolSessi
       const contours = shape === 'rect' ? rectContours(x0, y0, x1, y1) : ellipseContours(x0, y0, x1, y1)
       const mask = rasterizeContours(contours, doc.width, doc.height)
       combineAndSet(c, mask, c.store.brush.featherPx)
-      c.store.markDirty()
+      c.store.repaint()
     },
   }
 }
@@ -437,7 +454,7 @@ function lassoSession(cx: CanvasContext): ToolSession {
     onMove: (c) => {
       const last = pts[pts.length - 1]
       if (Math.hypot(c.docX - last.x, c.docY - last.y) > 2) pts.push({ x: c.docX, y: c.docY })
-      c.store.markDirty()
+      c.store.repaint()
     },
     onUp: (c) => {
       const { doc } = c
@@ -446,7 +463,7 @@ function lassoSession(cx: CanvasContext): ToolSession {
         const mask = rasterizeContours([{ pts }], doc.width, doc.height)
         combineAndSet(c, mask, c.store.brush.featherPx)
       }
-      c.store.markDirty()
+      c.store.repaint()
     },
   }
 }
@@ -458,7 +475,7 @@ function wandSession(cx: CanvasContext): ToolSession {
   return {
     onMove: () => {},
     onUp: (c) => {
-      const l = doc.layers.find(x => x.id === doc.activeLayerId)
+      const l = getActiveLayer(doc)
       if (!l || l.kind !== 'pixel') {
         store.setStatusHint('魔棒需要选中像素图层')
         return
@@ -470,7 +487,7 @@ function wandSession(cx: CanvasContext): ToolSession {
         doc.selection ? doc.selection.mask : null
       )
       combineAndSet(c, mask, store.brush.featherPx)
-      store.markDirty()
+      store.repaint()
     },
   }
 }
@@ -532,7 +549,7 @@ function paintSession(cx: CanvasContext, kind: 'brush' | 'pencil' | 'eraser'): T
       if (shiftLine) return
       paint(c, lastX, lastY, c.docX, c.docY)
       lastX = c.docX; lastY = c.docY
-      c.store.markDirty()
+      c.store.repaint()
     },
     onUp: (c) => {
       if (shiftLine) paint(c, lineStart.x, lineStart.y, c.docX, c.docY)
@@ -545,7 +562,7 @@ function paintSession(cx: CanvasContext, kind: 'brush' | 'pencil' | 'eraser'): T
 // ---------- 仿制图章 ----------
 function cloneSession(cx: CanvasContext): ToolSession {
   const { doc, store } = cx
-  const layer = doc.layers.find(l => l.id === doc.activeLayerId)
+  const layer = getActiveLayer(doc)
   if (!layer || layer.kind !== 'pixel') {
     store.setStatusHint('仿制图章需要像素图层')
     return { onMove: () => {}, onUp: () => {} }
@@ -597,7 +614,7 @@ function cloneSession(cx: CanvasContext): ToolSession {
     onMove: (c) => {
       stampSegmentRaw(stamp, lastX, lastY, c.docX, c.docY, b.size)
       lastX = c.docX; lastY = c.docY
-      c.store.markDirty()
+      c.store.repaint()
     },
     onUp: (c) => {
       c.store.bumpLayerVersion(c.doc.activeLayerId ?? '')
@@ -627,7 +644,7 @@ function gradientSession(cx: CanvasContext): ToolSession {
     onMove: (c) => {
       dragPreview.x1 = c.docX
       dragPreview.y1 = c.docY
-      c.store.markDirty()
+      c.store.repaint()
     },
     onUp: (c) => {
       const { doc } = c
@@ -687,8 +704,11 @@ function bucketSession(cx: CanvasContext): ToolSession {
       const color = target.isMask ? (c.alt ? '#000000' : '#ffffff') : store.foreground
       const [r, g, b2] = hexToRgb(color)
       const draw = (canvas: HTMLCanvasElement) => {
-        const ctx = ctx2d(canvas)
-        const img = ctx.createImageData(doc.width, doc.height)
+        // 必须画到临时画布再 drawImage 叠加：
+        // putImageData 是覆盖语义（不混合），会清掉填充区域之外所有像素的 alpha。
+        const tmp = createCanvas(doc.width, doc.height)
+        const tctx = ctx2d(tmp)
+        const img = tctx.createImageData(doc.width, doc.height)
         for (let i = 0; i < doc.width * doc.height; i++) {
           if (mask[i] > 8) {
             img.data[i * 4] = r
@@ -697,7 +717,8 @@ function bucketSession(cx: CanvasContext): ToolSession {
             img.data[i * 4 + 3] = 255
           }
         }
-        ctx.putImageData(img, 0, 0)
+        tctx.putImageData(img, 0, 0)
+        ctx2d(canvas).drawImage(tmp, 0, 0)
       }
       selectionLimitedFill(c, target.canvas, draw)
       store.bumpLayerVersion(doc.activeLayerId ?? '')
@@ -709,7 +730,7 @@ function bucketSession(cx: CanvasContext): ToolSession {
 // ---------- 修饰笔刷（模糊/锐化/减淡/加深/海绵） ----------
 function retouchSession(cx: CanvasContext, kind: 'blur' | 'sharpen' | 'dodge' | 'burn' | 'saturate' | 'desaturate'): ToolSession {
   const { doc, store } = cx
-  const layer = doc.layers.find(l => l.id === doc.activeLayerId)
+  const layer = getActiveLayer(doc)
   if (!layer || layer.kind !== 'pixel') {
     store.setStatusHint('该工具需要像素图层')
     return { onMove: () => {}, onUp: () => {} }
@@ -734,7 +755,7 @@ function retouchSession(cx: CanvasContext, kind: 'blur' | 'sharpen' | 'dodge' | 
         apply(lastX + (c.docX - lastX) * t, lastY + (c.docY - lastY) * t)
       }
       lastX = c.docX; lastY = c.docY
-      c.store.markDirty()
+      c.store.repaint()
     },
     onUp: (c) => {
       c.store.bumpLayerVersion(c.doc.activeLayerId ?? '')
@@ -779,18 +800,18 @@ function shapeSession(cx: CanvasContext, shape: 'rect' | 'ellipse'): ToolSession
       }
       dragPreview.x1 = x1
       dragPreview.y1 = y1
-      c.store.markDirty()
+      c.store.repaint()
     },
     onUp: (c) => {
       const st = c.store
       clearDragPreview()
       const d = st.docs.find(x => x.id === doc.id)
       if (!d) return
-      let layer: Layer | undefined = d.layers.find(l => l.id === d.activeLayerId)
+      let layer: Layer | null = getActiveLayer(d)
       if (!layer || layer.kind !== 'pixel') {
         st.addLayer(`${shape === 'rect' ? '矩形' : '椭圆'} ${d.layers.filter(l => l.kind === 'pixel').length + 1}`)
         const d2 = st.docs.find(x => x.id === doc.id)
-        layer = d2?.layers.find(l => l.id === d2.activeLayerId)
+        layer = d2 ? getActiveLayer(d2) : null
         if (!layer || layer.kind !== 'pixel') return
       }
       const ctx = ctx2d(layer.canvas)
@@ -843,14 +864,14 @@ function marqueeRowColSession(cx: CanvasContext, kind: 'row' | 'col'): ToolSessi
         for (let y = 0; y < doc.height; y++) mask[y * doc.width + x] = MASK_ON
       }
       combineAndSet(c, mask, 0)
-      c.store.markDirty()
+      c.store.repaint()
     },
   }
 }
 
 // ---------- 仿制图章的锁定检查 ----------
 function lockedLayerHint(cx: CanvasContext): boolean {
-  const l = cx.doc.layers.find(x => x.id === cx.doc.activeLayerId)
+  const l = getActiveLayer(cx.doc)
   if (l && l.kind === 'pixel' && l.locked) {
     cx.store.setStatusHint('图层已锁定，无法编辑')
     return true
@@ -862,7 +883,7 @@ function lockedLayerHint(cx: CanvasContext): boolean {
 function patternStampSession(cx: CanvasContext): ToolSession {
   const { doc, store } = cx
   if (lockedLayerHint(cx)) return { onMove: () => {}, onUp: () => {} }
-  const layer = doc.layers.find(l => l.id === doc.activeLayerId)
+  const layer = getActiveLayer(doc)
   if (!layer || layer.kind !== 'pixel') {
     store.setStatusHint('图案图章需要像素图层')
     return { onMove: () => {}, onUp: () => {} }
@@ -882,7 +903,7 @@ function patternStampSession(cx: CanvasContext): ToolSession {
     onMove: (c) => {
       stampSegmentRaw(stamp, lastX, lastY, c.docX, c.docY, b.size)
       lastX = c.docX; lastY = c.docY
-      c.store.markDirty()
+      c.store.repaint()
     },
     onUp: (c) => {
       c.store.bumpLayerVersion(c.doc.activeLayerId ?? '')
@@ -895,7 +916,7 @@ function patternStampSession(cx: CanvasContext): ToolSession {
 function healSpotSession(cx: CanvasContext): ToolSession {
   const { doc, store } = cx
   if (lockedLayerHint(cx)) return { onMove: () => {}, onUp: () => {} }
-  const layer = doc.layers.find(l => l.id === doc.activeLayerId)
+  const layer = getActiveLayer(doc)
   if (!layer || layer.kind !== 'pixel') {
     store.setStatusHint('污点修复需要像素图层')
     return { onMove: () => {}, onUp: () => {} }
@@ -910,7 +931,7 @@ function healSpotSession(cx: CanvasContext): ToolSession {
     onMove: (c) => {
       stampSegmentRaw(stamp, lastX, lastY, c.docX, c.docY, b.size)
       lastX = c.docX; lastY = c.docY
-      c.store.markDirty()
+      c.store.repaint()
     },
     onUp: (c) => {
       c.store.bumpLayerVersion(c.doc.activeLayerId ?? '')
@@ -923,7 +944,7 @@ function healSpotSession(cx: CanvasContext): ToolSession {
 function healBrushSession(cx: CanvasContext): ToolSession {
   const { doc, store } = cx
   if (lockedLayerHint(cx)) return { onMove: () => {}, onUp: () => {} }
-  const layer = doc.layers.find(l => l.id === doc.activeLayerId)
+  const layer = getActiveLayer(doc)
   if (!layer || layer.kind !== 'pixel') {
     store.setStatusHint('修复画笔需要像素图层')
     return { onMove: () => {}, onUp: () => {} }
@@ -954,7 +975,7 @@ function healBrushSession(cx: CanvasContext): ToolSession {
     onMove: (c) => {
       stampSegmentRaw(stamp, lastX, lastY, c.docX, c.docY, b.size)
       lastX = c.docX; lastY = c.docY
-      c.store.markDirty()
+      c.store.repaint()
     },
     onUp: (c) => {
       c.store.bumpLayerVersion(c.doc.activeLayerId ?? '')
@@ -966,7 +987,7 @@ function healBrushSession(cx: CanvasContext): ToolSession {
 // ---------- 历史记录画笔 ----------
 function historyBrushSession(cx: CanvasContext): ToolSession {
   const { doc, store } = cx
-  const layer = doc.layers.find(l => l.id === doc.activeLayerId)
+  const layer = getActiveLayer(doc)
   if (!layer || layer.kind !== 'pixel') {
     store.setStatusHint('历史画笔需要像素图层')
     return { onMove: () => {}, onUp: () => {} }
@@ -999,7 +1020,7 @@ function historyBrushSession(cx: CanvasContext): ToolSession {
     onMove: (c) => {
       stampSegmentRaw(stamp, lastX, lastY, c.docX, c.docY, b.size)
       lastX = c.docX; lastY = c.docY
-      c.store.markDirty()
+      c.store.repaint()
     },
     onUp: (c) => {
       c.store.bumpLayerVersion(c.doc.activeLayerId ?? '')
@@ -1016,7 +1037,7 @@ function compositeSnapshot(snapDoc: Doc, target: HTMLCanvasElement): void {
 function colorReplaceSession(cx: CanvasContext): ToolSession {
   const { doc, store } = cx
   if (lockedLayerHint(cx)) return { onMove: () => {}, onUp: () => {} }
-  const layer = doc.layers.find(l => l.id === doc.activeLayerId)
+  const layer = getActiveLayer(doc)
   if (!layer || layer.kind !== 'pixel') {
     store.setStatusHint('颜色替换需要像素图层')
     return { onMove: () => {}, onUp: () => {} }
@@ -1032,7 +1053,7 @@ function colorReplaceSession(cx: CanvasContext): ToolSession {
     onMove: (c) => {
       stampSegmentRaw(stamp, lastX, lastY, c.docX, c.docY, b.size)
       lastX = c.docX; lastY = c.docY
-      c.store.markDirty()
+      c.store.repaint()
     },
     onUp: (c) => {
       c.store.bumpLayerVersion(c.doc.activeLayerId ?? '')
@@ -1045,7 +1066,7 @@ function colorReplaceSession(cx: CanvasContext): ToolSession {
 function mixerSession(cx: CanvasContext): ToolSession {
   const { doc, store } = cx
   if (lockedLayerHint(cx)) return { onMove: () => {}, onUp: () => {} }
-  const layer = doc.layers.find(l => l.id === doc.activeLayerId)
+  const layer = getActiveLayer(doc)
   if (!layer || layer.kind !== 'pixel') {
     store.setStatusHint('混合器画笔需要像素图层')
     return { onMove: () => {}, onUp: () => {} }
@@ -1073,7 +1094,7 @@ function mixerSession(cx: CanvasContext): ToolSession {
     onMove: (c) => {
       paint(c, c.docX, c.docY)
       lastX = c.docX; lastY = c.docY
-      c.store.markDirty()
+      c.store.repaint()
     },
     onUp: (c) => {
       c.store.bumpLayerVersion(c.doc.activeLayerId ?? '')
@@ -1086,7 +1107,7 @@ function mixerSession(cx: CanvasContext): ToolSession {
 function eraserBgSession(cx: CanvasContext): ToolSession {
   const { doc, store } = cx
   if (lockedLayerHint(cx)) return { onMove: () => {}, onUp: () => {} }
-  const layer = doc.layers.find(l => l.id === doc.activeLayerId)
+  const layer = getActiveLayer(doc)
   if (!layer || layer.kind !== 'pixel') {
     store.setStatusHint('背景橡皮擦需要像素图层')
     return { onMove: () => {}, onUp: () => {} }
@@ -1129,7 +1150,7 @@ function eraserBgSession(cx: CanvasContext): ToolSession {
     onMove: (c) => {
       stampSegmentRaw(stamp, lastX, lastY, c.docX, c.docY, b.size)
       lastX = c.docX; lastY = c.docY
-      c.store.markDirty()
+      c.store.repaint()
     },
     onUp: (c) => {
       c.store.bumpLayerVersion(c.doc.activeLayerId ?? '')
@@ -1145,7 +1166,7 @@ function eraserMagicSession(cx: CanvasContext): ToolSession {
     onUp: (c) => {
       const { doc, store } = c
       if (lockedLayerHint(c)) return
-      const layer = doc.layers.find(l => l.id === doc.activeLayerId)
+      const layer = getActiveLayer(doc)
       if (!layer || layer.kind !== 'pixel') {
         store.setStatusHint('魔术橡皮擦需要像素图层')
         return
@@ -1158,7 +1179,7 @@ function eraserMagicSession(cx: CanvasContext): ToolSession {
       )
       clearByMask(layer.canvas, mask)
       layer.version++
-      store.markDirty()
+      store.repaint()
       store.commit('魔术橡皮擦')
     },
   }
@@ -1168,7 +1189,7 @@ function eraserMagicSession(cx: CanvasContext): ToolSession {
 function smudgeSession(cx: CanvasContext): ToolSession {
   const { doc, store } = cx
   if (lockedLayerHint(cx)) return { onMove: () => {}, onUp: () => {} }
-  const layer = doc.layers.find(l => l.id === doc.activeLayerId)
+  const layer = getActiveLayer(doc)
   if (!layer || layer.kind !== 'pixel') {
     store.setStatusHint('涂抹需要像素图层')
     return { onMove: () => {}, onUp: () => {} }
@@ -1185,7 +1206,7 @@ function smudgeSession(cx: CanvasContext): ToolSession {
         smudgeStamp(layer.canvas, lastX + dx * t, lastY + dy * t, Math.max(2, b.size / 2), dx, dy, b.strength / 100)
       }
       lastX = c.docX; lastY = c.docY
-      c.store.markDirty()
+      c.store.repaint()
     },
     onUp: (c) => {
       c.store.bumpLayerVersion(c.doc.activeLayerId ?? '')
@@ -1215,13 +1236,13 @@ function shapeLineSession(cx: CanvasContext): ToolSession {
       }
       dragPreview.x1 = x1
       dragPreview.y1 = y1
-      c.store.markDirty()
+      c.store.repaint()
     },
     onUp: (c) => {
       const st = c.store
       const doc = c.doc
       clearDragPreview()
-      let node = doc.layers.find(l => l.id === doc.activeLayerId)
+      let node = getActiveLayer(doc)
       if (!node || node.kind !== 'pixel' || node.locked) {
         if (node && node.locked) {
           st.setStatusHint('图层已锁定，无法绘制')
@@ -1229,7 +1250,7 @@ function shapeLineSession(cx: CanvasContext): ToolSession {
         }
         st.addLayer('直线 1')
         const d2 = st.docs.find(x => x.id === doc.id)
-        node = d2?.layers.find(l => l.id === d2.activeLayerId)
+        node = d2 ? getActiveLayer(d2) : null
         if (!node || node.kind !== 'pixel') return
       }
       const ctx = ctx2d(node.canvas)
@@ -1253,7 +1274,7 @@ function rulerSession(cx: CanvasContext): ToolSession {
   return {
     onMove: (c) => {
       c.store.setRulerMeasure({ x0: cx.docX, y0: cx.docY, x1: c.docX, y1: c.docY })
-      c.store.markDirty()
+      c.store.repaint()
     },
     onUp: (c) => {
       c.store.setRulerMeasure({ x0: cx.docX, y0: cx.docY, x1: c.docX, y1: c.docY })

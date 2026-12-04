@@ -335,12 +335,44 @@ export const TOOLS: ToolMeta[] = [
   { id: 'zoom', label: '缩放工具', shortcut: 'Z', group: 'g-view' },
 ]
 
+// ---------- 画笔类工具集合（P2-32） ----------
+/**
+ * 走「绘制管线」的工具：CanvasStage 的 drawBrushCursor 据此决定是否画笔刷圆环。
+ *
+ * 历史问题：CanvasStage 里有两份手抄的同类数组（一份 17 项、一份 19 项），
+ * 新增工具时极易只改一处 —— 改错 571 行那份只会让光标样式不对（不易察觉），
+ * 改错 1375 行那份则直接让新工具失去笔刷圆环预览。
+ *
+ * 注意 PAINT_TOOLS 与 PAINT_OR_SHAPE_TOOLS **语义不同、不可互相替换**：
+ *  - PAINT_TOOLS        = 有笔刷半径概念的工具 → 画圆环预览
+ *  - PAINT_OR_SHAPE_TOOLS = 光标应隐藏（cursor:none）的工具，是上面的超集
+ *    （渐变/油漆桶没有笔刷圆环，但同样不应显示系统十字光标）
+ * 合并成一份会引入行为变化：渐变/油漆桶会多出笔刷圆环，或画笔失去圆环。
+ */
+export const PAINT_TOOLS: readonly ToolId[] = [
+  'brush', 'pencil', 'eraser', 'eraser-bg', 'clone-stamp', 'pattern-stamp',
+  'heal-spot', 'heal-brush', 'history-brush', 'color-replace', 'mixer',
+  'blur', 'sharpen', 'smudge', 'dodge', 'burn', 'sponge',
+]
+
+/** 光标应隐藏（cursor:none）的工具：PAINT_TOOLS + 渐变/油漆桶 */
+export const PAINT_OR_SHAPE_TOOLS: readonly ToolId[] = [...PAINT_TOOLS, 'gradient', 'bucket']
+
 // ---------- 视图 ----------
 export const ZOOM_MIN = 1 / 32
 export const ZOOM_MAX = 32
 export const ZOOM_STEPS = [0.03125, 0.0625, 0.125, 0.25, 0.5, 1, 2, 4, 8, 16, 32]
 
-export interface ViewState { zoom: number; panX: number; panY: number }
+export interface ViewState {
+  zoom: number
+  panX: number
+  panY: number
+  /**
+   * 待适配标记：新文档创建后为 true，由 CanvasStage 执行 fit 后清除。
+   * 不要再用 zoom === 0 当哨兵——滚轮缩放会把 0 钳到 1/32，导致永不 fit。
+   */
+  needsFit?: boolean
+}
 
 // ---------- 变换状态 ----------
 export type XformMode = 'free' | 'skew' | 'distort' | 'perspective'
@@ -410,6 +442,7 @@ export type DialogId =
   | 'new-doc' | 'open-file' | 'place-file' | 'image-size' | 'canvas-size' | 'export' | 'fill' | 'stroke'
   | 'feather' | 'color-range' | 'about' | 'shortcuts' | 'layer-style' | 'liquify'
   | 'warp-text' | 'camera-raw' | 'gradient-map-cfg' | 'trim' | 'border-sel' | 'smooth-sel'
+  | 'expand-sel' | 'contract-sel'
   | 'define-pattern' | 'define-brush' | 'canvas-grid'
   | 'restore-session' | 'confirm-close'
   | 'adj-brightness-contrast' | 'adj-levels' | 'adj-curves' | 'adj-exposure'

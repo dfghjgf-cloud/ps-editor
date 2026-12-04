@@ -8,12 +8,15 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { X, Plus } from 'lucide-react'
 import { useEditor } from '@/lib/editor/store'
 import type { Doc, TransformState, ViewState } from '@/lib/editor/types'
+import { PAINT_TOOLS, PAINT_OR_SHAPE_TOOLS } from '@/lib/editor/types'
 import { compositeDoc } from '@/lib/editor/render'
 import {
   beginToolSession, dragPreview, handlePenClick, handlePolyLassoClick, commitPen, commitPolyLasso,
   cancelPen, cancelPolyLasso, clearDragPreview, penState, polyLassoState, type CanvasContext, type ToolSession
 } from '@/lib/editor/tools'
 import { onViewCommand, type ViewCommand } from '@/lib/editor/viewBus'
+import { registerMainCanvas, unregisterMainCanvas } from '@/lib/editor/canvasRegistry'
+import { getLayer } from '@/lib/editor/layerTree'
 import { clamp, pointInPoly } from '@/lib/editor/canvasUtil'
 import { cn } from '@/lib/utils'
 
@@ -42,7 +45,11 @@ export function CanvasStage() {
   const overlayRef = useRef<HTMLCanvasElement>(null)
   const rulerTopRef = useRef<HTMLCanvasElement>(null)
   const rulerLeftRef = useRef<HTMLCanvasElement>(null)
-  const bufRef = useRef<HTMLCanvasElement | null>(null)
+  // 合成缓冲在 ref 初始化时创建：buildCtx 依赖它非空，
+  // 若等到首帧 rAF 才创建，页面加载后 ~16ms 内的首次点击会被静默丢弃。
+  const bufRef = useRef<HTMLCanvasElement | null>(
+    typeof document !== 'undefined' ? document.createElement('canvas') : null,
+  )
   const sessionRef = useRef<ToolSession | null>(null)
   const spacePanRef = useRef<{ x: number; y: number; panX: number; panY: number } | null>(null)
   const mouseRef = useRef<{ sx: number; sy: number; inside: boolean }>({ sx: 0, sy: 0, inside: false })
@@ -67,18 +74,25 @@ export function CanvasStage() {
   const openDialog = useEditor(s => s.openDialog)
   const docsCount = useEditor(s => s.docs.length)
 
-  const [viewport, setViewport] = useState({ w: 800, h: 600 })
-
-  // 视口尺寸
+  // 视口尺寸由 rAF 渲染循环直接读 areaRef.clientWidth/Height，
+  // 不需要 React state（曾有一个 viewport state 无任何消费点，每次 resize 都白白重渲染）。
+  // 这里只在尺寸变化时标记「需要重新适配」，由下方 effect 消费。
+  const needFitRef = useRef(false)
   useEffect(() => {
     const el = areaRef.current
     if (!el) return
-    const ro = new ResizeObserver(() => {
-      setViewport({ w: el.clientWidth, h: el.clientHeight })
-    })
+    const ro = new ResizeObserver(() => { needFitRef.current = true })
     ro.observe(el)
-    setViewport({ w: el.clientWidth, h: el.clientHeight })
     return () => ro.disconnect()
+  }, [])
+
+  // 登记主画布（P2-29）：状态栏取色改从这里拿画布，不再 querySelector 穿透 DOM。
+  // 渲染循环的 canvas 尺寸（含 dpr）也由本组件负责，所以采样坐标换算一并留在调用方。
+  useEffect(() => {
+    const cv = mainRef.current
+    if (!cv) return
+    registerMainCanvas(cv)
+    return () => unregisterMainCanvas(cv)
   }, [])
 
   const zoomAt = useCallback((sx: number, sy: number, factor: number) => {
@@ -131,11 +145,14 @@ export function CanvasStage() {
 
   useEffect(() => onViewCommand(handleViewCommand), [handleViewCommand])
 
-  // 首次打开文档自动适配
+  // 首次打开文档自动适配（needsFit 标志位，替代易被滚轮破坏的 zoom===0 哨兵）
   useEffect(() => {
-    if (doc && view && view.zoom === 0) {
+    if (doc && view?.needsFit) {
       const el = areaRef.current
-      if (el) useEditor.getState().fitToViewport(doc.id, el.clientWidth - RULER, el.clientHeight - RULER)
+      if (!el) return
+      const st = useEditor.getState()
+      st.fitToViewport(doc.id, el.clientWidth - RULER, el.clientHeight - RULER)
+      st.setView(doc.id, { needsFit: false })
     }
   }, [doc, view])
 
@@ -563,7 +580,7 @@ export function CanvasStage() {
     : tool === 'zoom' ? 'zoom-in'
     : tool === 'text' ? 'text'
     : tool === 'move' ? 'move'
-    : ['brush', 'pencil', 'eraser', 'eraser-bg', 'clone-stamp', 'pattern-stamp', 'heal-spot', 'heal-brush', 'history-brush', 'color-replace', 'mixer', 'blur', 'sharpen', 'smudge', 'dodge', 'burn', 'sponge', 'gradient', 'bucket'].includes(tool) ? 'none'
+    : (PAINT_OR_SHAPE_TOOLS as readonly string[]).includes(tool) ? 'none'
     : 'crosshair'
 
   return (
@@ -693,9 +710,12 @@ function TabDropdown() {
 
 /** 画布右键上下文菜单（工具相关高频操作） */
 function CanvasContextMenu({ x, y, onClose }: { x: number; y: number; onClose: () => void }) {
+  // 菜单项的**显示状态**必须走订阅（否则打开期间状态变化不更新）；
+  // 动作执行时再用 getState() 取最新值。
+  const hasSel = useEditor(s => !!s.docs.find(d => d.id === s.activeDocId)?.selection)
+  const transformActive = useEditor(s => !!s.transform?.active)
+  const cropActive = useEditor(s => !!s.crop)
   const st = useEditor.getState()
-  const d = st.docs.find(x2 => x2.id === st.activeDocId)
-  const hasSel = !!d?.selection
   useEffect(() => {
     const close = (): void => onClose()
     window.addEventListener('pointerdown', close)
@@ -711,11 +731,11 @@ function CanvasContextMenu({ x, y, onClose }: { x: number; y: number; onClose: (
   }
   const items: Array<{ label: string; action: () => void; disabled?: boolean }> = [
     { label: '取消选择 (Ctrl+D)', action: () => run(() => st.deselect()), disabled: !hasSel },
-    { label: st.transform?.active ? '取消变换 (Esc)' : '自由变换 (Ctrl+T)', action: () => run(() => st.transform?.active ? st.cancelTransform() : st.beginTransform()) },
-    { label: st.crop ? '取消裁剪 (Esc)' : '裁剪工具 (C)', action: () => run(() => st.crop ? st.setCrop(null) : st.setTool('crop')) },
+    { label: transformActive ? '取消变换 (Esc)' : '自由变换 (Ctrl+T)', action: () => run(() => useEditor.getState().transform?.active ? useEditor.getState().cancelTransform() : useEditor.getState().beginTransform()) },
+    { label: cropActive ? '取消裁剪 (Esc)' : '裁剪工具 (C)', action: () => run(() => useEditor.getState().crop ? useEditor.getState().setCrop(null) : useEditor.getState().setTool('crop')) },
     { label: '填充… (Shift+F5)', action: () => run(() => st.openDialog('fill')) },
     { label: '描边…', action: () => run(() => st.openDialog('stroke')), disabled: !hasSel },
-    { label: '取消裁剪 (Esc)', action: () => run(() => st.setCrop(null)), disabled: !st.crop },
+    // 「取消裁剪」与上方裁剪项重复，去掉冗余项（原先会出现两条语义相同的菜单项）
   ]
   return (
     <div
@@ -724,7 +744,7 @@ function CanvasContextMenu({ x, y, onClose }: { x: number; y: number; onClose: (
       role="menu"
       onContextMenu={e => e.preventDefault()}
     >
-      {items.filter(i => !i.disabled || i.disabled !== undefined).map(i => (
+      {items.filter(i => !i.disabled).map(i => (
         <button
           key={i.label}
           type="button"
@@ -799,7 +819,8 @@ function TextEditorOverlay() {
   const doc = useEditor(s => s.docs.find(d => d.id === s.activeDocId) ?? null)
   const view = useEditor(s => (s.activeDocId ? s.views[s.activeDocId] : undefined))
   const layerId = useEditor(s => s.textEditing?.layerId ?? null)
-  const layer = doc?.layers.find(l => l.id === layerId)
+  // 组内递归：曾用 doc.layers.find 只查顶层，图层组内的文字层无法进入编辑覆盖层
+  const layer = doc ? getLayer(doc, layerId) : null
   const ref = useRef<HTMLTextAreaElement>(null)
   useEffect(() => {
     ref.current?.focus()
@@ -1364,8 +1385,7 @@ function handleCursor(handle: string): string {
 
 function drawBrushCursor(ctx: CanvasRenderingContext2D, m: { sx: number; sy: number; inside: boolean }, st: ReturnType<typeof useEditor.getState>, v: { zoom: number; panX: number; panY: number }): void {
   if (!m.inside) return
-  const paintTools = ['brush', 'pencil', 'eraser', 'eraser-bg', 'clone-stamp', 'pattern-stamp', 'heal-spot', 'heal-brush', 'history-brush', 'color-replace', 'mixer', 'blur', 'sharpen', 'smudge', 'dodge', 'burn', 'sponge']
-  if (!paintTools.includes(st.tool)) return
+  if (!(PAINT_TOOLS as readonly string[]).includes(st.tool)) return
   const r = Math.max(1, (st.brush.size / 2) * v.zoom)
   if (r < 2.5) return // 小笔刷显示系统光标
   ctx.save()

@@ -50,6 +50,7 @@ function MaskThumb({ mask, w, h }: { mask: Uint8ClampedArray; w: number; h: numb
 export function ChannelsPanel() {
   const doc = useEditor(s => s.docs.find(d => d.id === s.activeDocId) ?? null)
   const loadSelection = useEditor(s => s.loadSelection)
+  const saveSelection = useEditor(s => s.saveSelection)
 
   const rgbRef = useRef<HTMLCanvasElement>(null)
   const rRef = useRef<HTMLCanvasElement>(null)
@@ -128,8 +129,9 @@ export function ChannelsPanel() {
         <Button
           variant="outline"
           size="sm"
-          disabled
-          title="请使用菜单 选择▸存储选区"
+          disabled={!doc.selection}
+          title={doc.selection ? '把当前选区存为 Alpha 通道' : '需要先创建选区'}
+          onClick={() => saveSelection()}
           className="h-6 w-full text-[11px] border-neutral-700"
         >
           存储选区为通道

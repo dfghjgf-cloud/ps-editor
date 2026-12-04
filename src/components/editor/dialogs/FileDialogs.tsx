@@ -27,7 +27,12 @@ export function FileOpenDialog({ mode }: { mode: 'open' | 'place' }) {
   const inputRef = useRef<HTMLInputElement>(null)
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
+  // StrictMode 下 effect 会执行两次（mount→unmount→mount），
+  // 直接 click() 会弹两次系统文件框；用 ref 保证只触发一次。
+  const autoOpenedRef = useRef(false)
   useEffect(() => {
+    if (autoOpenedRef.current) return
+    autoOpenedRef.current = true
     inputRef.current?.click()
   }, [])
 
@@ -172,13 +177,20 @@ export function ConfirmCloseDialog() {
     else st.forceCloseAllDocs()
   }
 
-  const saveThenClose = (): void => {
+  /**
+   * 桌面版必须**等写盘完成**再回复主进程，否则主进程立即 destroy 窗口 → 保存丢失。
+   * 保存失败或用户取消时保持窗口打开，让用户决定下一步。
+   */
+  const saveThenClose = async (): Promise<void> => {
     const st = useEditor.getState()
-    st.saveProject()
     if (payload.desktopClose) {
+      const ok = await st.saveProjectAsync()
+      if (!ok) return // 取消/失败：不关闭，用户仍可重试或选择「不保存」
       window.psDesktop?.respondConfirmClose('save')
       return
     }
+    const ok = await st.saveProjectAsync()
+    if (!ok) return
     if (payload.all) st.forceCloseAllDocs()
     else if (payload.docId) st.forceCloseDoc(payload.docId)
     else st.forceCloseAllDocs()
@@ -192,7 +204,7 @@ export function ConfirmCloseDialog() {
         <DialogFooter>
           <Button variant="outline" className="h-7 text-[12px] border-neutral-600" onClick={closeDialog}>取消</Button>
           <Button variant="outline" className="h-7 text-[12px] border-neutral-600" onClick={discard} data-testid="confirm-close-discard">不保存</Button>
-          <Button className="h-7 text-[12px]" data-dialog-primary data-testid="confirm-close-save" onClick={saveThenClose}>保存并关闭</Button>
+          <Button className="h-7 text-[12px]" data-dialog-primary data-testid="confirm-close-save" onClick={() => void saveThenClose()}>保存并关闭</Button>
         </DialogFooter>
       </DialogContent>
     </Dialog>

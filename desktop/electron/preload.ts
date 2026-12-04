@@ -25,10 +25,13 @@ export interface PsDesktopApi {
   /**
    * 原生“存储”对话框：写入工程文件。
    * 返回 { ok: true, path } / { ok: false, error }（error='cancel' 表示用户取消）。
+   *
+   * 注意（P2-18）：该接口**不是**死 API —— src/lib/editor/store.ts 的 downloadBlob()
+   * 在检测到 window.psDesktop 时会调用 saveFile（「导出全部工具预设」按钮的桌面分支）。
+   * 由于调用方位于 src/ 且不在本次改动范围内，这里保留；删除会让该按钮在桌面版抛
+   * TypeError（desktop.saveFile is not a function）。真正的死 API 是 openFile，已删除。
    */
   saveFile: (name: string, base64: string) => Promise<{ ok: boolean; path?: string; error?: string }>
-  /** 原生“打开”对话框：读取图片或 .psed.json / .pse 工程文件 */
-  openFile: () => Promise<{ ok: boolean; file?: { name: string; base64: string }; error?: string }>
   /**
    * 原生“导出”对话框：写入图像/工程文件（base64 内容）。
    * 返回 { ok: true, path } / { ok: false, error }。
@@ -36,10 +39,10 @@ export interface PsDesktopApi {
   exportFile: (content: string, filename: string, mime: string) => Promise<{ ok: boolean; path?: string; error?: string }>
   /** 更新窗口标题（含未保存 *，主进程同步 Dock/任务栏） */
   setTitle: (title: string) => void
-  /** 主进程 close 请求确认回调（未保存修改时触发） */
-  onConfirmClose: (cb: () => void) => void
-  /** 最近文件（主进程读取后推送 { name, base64 }） */
-  onOpenRecentFile: (cb: (file: { name: string; base64: string }) => void) => void
+  /** 主进程 close 请求确认回调；返回取消订阅函数 */
+  onConfirmClose: (cb: () => void) => () => void
+  /** 最近文件（主进程读取后推送 { name, base64 }）；返回取消订阅函数 */
+  onOpenRecentFile: (cb: (file: { name: string; base64: string }) => void) => () => void
   /** 响应 close 确认：action = save | discard */
   respondConfirmClose: (action: 'save' | 'discard') => void
 }
@@ -61,18 +64,25 @@ const psDesktopApi: PsDesktopApi = {
   },
   saveFile: (name: string, base64: string): Promise<{ ok: boolean; path?: string; error?: string }> =>
     ipcRenderer.invoke('ps:save-file', name, base64),
-  openFile: (): Promise<{ ok: boolean; file?: { name: string; base64: string }; error?: string }> =>
-    ipcRenderer.invoke('ps:open-file'),
   exportFile: (content: string, filename: string, mime: string): Promise<{ ok: boolean; path?: string; error?: string }> =>
     ipcRenderer.invoke('ps:export-file', content, filename, mime),
   setTitle: (title: string): void => {
     ipcRenderer.send('ps:set-title', title)
   },
-  onConfirmClose: (cb: () => void): void => {
-    ipcRenderer.on('ps:confirm-close', (): void => cb())
+  // 返回取消订阅函数：StrictMode 下 effect 双执行会重复注册监听器
+  onConfirmClose: (cb: () => void): (() => void) => {
+    const handler = (): void => cb()
+    ipcRenderer.on('ps:confirm-close', handler)
+    return (): void => {
+      ipcRenderer.removeListener('ps:confirm-close', handler)
+    }
   },
-  onOpenRecentFile: (cb: (file: { name: string; base64: string }) => void): void => {
-    ipcRenderer.on('ps:open-recent-file', (_e, file: { name: string; base64: string }): void => cb(file))
+  onOpenRecentFile: (cb: (file: { name: string; base64: string }) => void): (() => void) => {
+    const handler = (_e: Electron.IpcRendererEvent, file: { name: string; base64: string }): void => cb(file)
+    ipcRenderer.on('ps:open-recent-file', handler)
+    return (): void => {
+      ipcRenderer.removeListener('ps:open-recent-file', handler)
+    }
   },
   respondConfirmClose: (action: 'save' | 'discard'): void => {
     ipcRenderer.send('ps:confirm-close-response', action)

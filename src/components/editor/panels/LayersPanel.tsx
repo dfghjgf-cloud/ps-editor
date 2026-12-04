@@ -16,6 +16,7 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { LayerRow, type DropPos, type FlatRow } from './LayerRow'
 import { cn } from '@/lib/utils'
+import { getActiveLayer } from '@/lib/editor/layerTree'
 
 export function LayersPanel() {
   const doc = useEditor(s => s.docs.find(d => d.id === s.activeDocId) ?? null)
@@ -42,7 +43,8 @@ export function LayersPanel() {
   if (!doc) {
     return <div className="p-3 text-[11px] text-neutral-400">未打开文档</div>
   }
-  const active = doc.layers.find(l => l.id === doc.activeLayerId)
+  // 组内递归：曾用 doc.layers.find 只查顶层，选中组内图层时图层面板顶部属性栏显示空值
+  const active = getActiveLayer(doc)
   const activePixel = active && active.kind === 'pixel' ? active : null
 
   // 扁平行模型（自上而下 = 顶部在前）；搜索时保留命中行 + 其祖先组
@@ -52,7 +54,8 @@ export function LayersPanel() {
     let anyMatch = false
     for (let i = arr.length - 1; i >= 0; i--) {
       const l = arr[i]
-      if (l.kind === 'group' && l.expanded) {
+      // 搜索模式下强制展开组：否则折叠组内的命中项永远搜不到
+      if (l.kind === 'group' && (l.expanded || searchLower !== '')) {
         const childMatch = walk(l.children, depth + 1, ancestorMatch || matchName(l))
         if (childMatch || matchName(l) || ancestorMatch) {
           rows.push({ layer: l, depth })

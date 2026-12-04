@@ -8,6 +8,7 @@ import type { Doc, GroupLayer, Layer, PixelLayer, TextLayer, TextWarp, Transform
 import { blendPixelsCustom } from './blend'
 import { applyAdjustment } from './adjustments'
 import { applyFilterOp } from './filterOps'
+import { applyMaskMix } from './selection'
 import { createCanvas, ctx2d } from './canvasUtil'
 
 /** 智能滤镜结果缓存：key = 图层内容版本 + 滤镜链 JSON */
@@ -551,11 +552,25 @@ export function compositeDoc(doc: Doc, target: HTMLCanvasElement, opts: RenderOp
   compositeStackInto(doc.layers, ctx, doc, opts)
 }
 
-/** 递归合成图层栈（含图层组与剪贴蒙版）到 ctx */
-function compositeStackInto(layers: Layer[], ctx: CanvasRenderingContext2D, doc: Doc, opts: RenderOptions): void {
+/**
+ * 递归合成图层栈（含图层组与剪贴蒙版）到 ctx。
+ *
+ * baseMask 语义（PS）：当前栈内最近一个**未剪贴**的可见实色层的内容 alpha。
+ * 它必须沿递归**显式传递**——作为局部变量会让组内首层拿不到基底（组内剪贴蒙版失效），
+ * 也会让组本身错误地成为父级后续剪贴层的基底。
+ *
+ * @param parentBase 父级传入的初始基底（组内合成时传 null，实现"组内独立基底"）
+ */
+function compositeStackInto(
+  layers: Layer[],
+  ctx: CanvasRenderingContext2D,
+  doc: Doc,
+  opts: RenderOptions,
+  parentBase: HTMLCanvasElement | null = null,
+): void {
   const w = doc.width, h = doc.height
   // 剪贴蒙版基底：最近一个未剪贴的可见像素/文字/组层的内容 alpha（PS 语义）
-  let baseMask: HTMLCanvasElement | null = null
+  let baseMask: HTMLCanvasElement | null = parentBase
   const docSpace = (bitmap: HTMLCanvasElement, ox: number, oy: number): HTMLCanvasElement => {
     const c = createCanvas(w, h)
     ctx2d(c).drawImage(bitmap, ox, oy)
@@ -569,7 +584,8 @@ function compositeStackInto(layers: Layer[], ctx: CanvasRenderingContext2D, doc:
       const group = layer as GroupLayer
       const gCanvas = createCanvas(w, h)
       const gctx = ctx2d(gCanvas)
-      compositeStackInto(group.children, gctx, doc, opts)
+      // 组内从空白基底开始：组内剪贴蒙版只认组内的下层
+      compositeStackInto(group.children, gctx, doc, opts, null)
       drawLayerOn(ctx, gCanvas, 0, 0, group.opacity / 100, group.blendMode, w, h)
       baseMask = gCanvas
       continue
@@ -577,11 +593,28 @@ function compositeStackInto(layers: Layer[], ctx: CanvasRenderingContext2D, doc:
 
     if (layer.kind === 'adjustment') {
       const img = ctx.getImageData(0, 0, w, h)
+      const orig = new Uint8ClampedArray(img.data)
       const extra = layer.adjustment === 'curves'
         ? { curvePoints: (layer as unknown as { curvePoints?: Array<{ x: number; y: number }> }).curvePoints }
         : undefined
       applyAdjustment(layer.adjustment, img.data, layer.params, extra)
-      ctx.putImageData(img, 0, 0)
+      // 选区：调整图层应只作用于选区内（与「图像▸调整」直通路径语义一致）
+      if (doc.selection) applyMaskMix(img.data, orig, doc.selection.mask, w, h)
+      // 把结果放到独立画布，走与像素层相同的叠加路径，
+      // 这样 opacity / blendMode / 剪贴蒙版才对调整图层生效（此前全部被忽略）。
+      const out = createCanvas(w, h)
+      ctx2d(out).putImageData(img, 0, 0)
+      if (layer.clipped && baseMask) {
+        const tmp = createCanvas(w, h)
+        const tctx = ctx2d(tmp)
+        tctx.drawImage(out, 0, 0)
+        tctx.globalCompositeOperation = 'destination-in'
+        tctx.drawImage(baseMask, 0, 0)
+        drawLayerOn(ctx, tmp, 0, 0, layer.opacity / 100, layer.blendMode, w, h)
+      } else {
+        drawLayerOn(ctx, out, 0, 0, layer.opacity / 100, layer.blendMode, w, h)
+      }
+      // 调整层不产生新内容，baseMask 保持不变（保持 PS 语义：基底仍是下方最近的实色层）
       continue
     }
 

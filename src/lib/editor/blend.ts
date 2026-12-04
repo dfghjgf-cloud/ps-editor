@@ -8,6 +8,19 @@ import type { BlendMode } from './types'
 
 const L = 255
 
+/**
+ * 确定性伪随机 [0,1)：以像素字节偏移为种子。
+ * dissolve 混合模式必须用它替代 Math.random()，否则每次重绘同一文档结果都不同，
+ * 且滤镜预览与最终结果无法一致。
+ */
+function hashPixel(byteOffset: number): number {
+  let h = (byteOffset | 0) * 2654435761
+  h = (h ^ (h >>> 15)) >>> 0
+  h = Math.imul(h, 2246822507) >>> 0
+  h = (h ^ (h >>> 13)) >>> 0
+  return h / 4294967296
+}
+
 function sat(r: number, g: number, b: number): number {
   return Math.max(r, g, b) - Math.min(r, g, b)
 }
@@ -92,8 +105,9 @@ export function blendColor(mode: BlendMode, cb: number, cs: number): number {
     case 'linear-light': o = Math.max(0, Math.min(1, s <= 0.5 ? b + 2 * s - 1 : b + 2 * (s - 0.5))); break
     case 'pin-light': o = s <= 0.5 ? Math.min(b, 2 * s) : Math.max(b, 2 * s - 1); break
     case 'hard-mix': o = (s <= 0.5 ? (s <= 0 ? 0 : Math.max(0, 1 - (1 - b) / (2 * s))) : (s >= 1 ? 1 : Math.min(1, b / (2 * (1 - s))))) < 0.5 ? 0 : 1; break
-    case 'darker-color': o = (cb <= cs) ? cb : cs; break
-    case 'lighter-color': o = (cb >= cs) ? cb : cs; break
+    // 注意：必须使用归一化后的 b/s（0..1），否则 return o * L 会溢出到 0..65025
+    case 'darker-color': o = (b <= s) ? b : s; break
+    case 'lighter-color': o = (b >= s) ? b : s; break
     default: o = s
   }
   return o * L
@@ -107,11 +121,18 @@ export function blendPixelsCustom(mode: BlendMode, dst: Uint8ClampedArray, src: 
   const n = dst.length
   if (mode === 'dissolve') {
     for (let i = 0; i < n; i += 4) {
-      const sa = src[i + 3] / 255
-      if (sa > 0 && Math.random() < sa) {
-        dst[i] = src[i]; dst[i + 1] = src[i + 1]; dst[i + 2] = src[i + 2]
-        dst[i + 3] = Math.max(dst[i + 3], 255)
+      const sa = src[i + 3] / L
+      if (sa <= 0) continue
+      // 确定性伪随机：同一像素每次重绘结果恒定（避免画面抖动、预览与结果不一致）
+      if (hashPixel(i) >= sa) continue // 未命中 → 保留 dst 原样
+      // 命中 → 按 source-over 合成，保留 dst 已有半透明信息（不再强制拉满 alpha）
+      const da = dst[i + 3] / L
+      const ao = sa + da * (1 - sa)
+      if (ao <= 0) continue
+      for (let k = 0; k < 3; k++) {
+        dst[i + k] = (sa * src[i + k] + (1 - sa) * da * dst[i + k]) / ao
       }
+      dst[i + 3] = ao * L
     }
     return
   }

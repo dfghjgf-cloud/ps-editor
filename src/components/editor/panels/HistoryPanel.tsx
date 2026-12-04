@@ -44,14 +44,24 @@ export function HistoryPanel() {
       </div>
       <div className="max-h-[200px] overflow-y-auto">
         {doc.history.map((h, i) => (
+          // 用 div role=button 而非 <button>：内部还有「历史画笔源」按钮，button 不能嵌套 button
           <div
             key={i}
+            role="button"
+            tabIndex={0}
+            aria-current={i === doc.historyIndex}
             className={cn(
-              'w-full text-left px-3 py-1 text-[12px] flex items-center gap-2 cursor-pointer',
+              'w-full text-left px-3 py-1 text-[12px] flex items-center gap-2 cursor-pointer outline-none focus-visible:ring-1 focus-visible:ring-sky-500',
               i === doc.historyIndex ? 'bg-neutral-600/50 text-neutral-100' : 'text-neutral-400 hover:bg-neutral-700/40',
               i > doc.historyIndex && 'text-neutral-600',
             )}
             onClick={() => jumpHistory(i)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' || e.key === ' ') {
+                e.preventDefault()
+                jumpHistory(i)
+              }
+            }}
             data-testid={`history-item-${h.label}`}
           >
             <button

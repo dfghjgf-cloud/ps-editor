@@ -1,11 +1,11 @@
 /**
  * historyCore.test.ts — 差分历史纯逻辑（版本表/结构签名/差分）+ selection 纯函数（整改任务书 8.5）
  */
-import { describe, test, expect } from 'bun:test'
-import { collectVersions, collectStructure, diffChanged, formatBytes, needsFull } from '../src/lib/editor/historyCore'
-import { computeBounds } from '../src/lib/editor/selection'
-import { pointInPoly, simplifyContour } from '../src/lib/editor/canvasUtil'
-import type { Layer } from '../src/lib/editor/types'
+import { describe, test, expect } from './_expect.ts'
+import { collectVersions, collectStructure, diffChanged, formatBytes, needsFull } from '../src/lib/editor/historyCore.ts'
+import { computeBounds } from '../src/lib/editor/selection.ts'
+import { pointInPoly, simplifyContour } from '../src/lib/editor/canvasUtil.ts'
+import type { Layer } from '../src/lib/editor/types.ts'
 
 // 构造纯数据图层桩（不含 DOM canvas；仅用 version/kind/id/children）
 function fakeLayer(id: string, version: number, kind: Layer['kind'], children?: Layer[]): Layer {

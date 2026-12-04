@@ -1,10 +1,32 @@
+# 开发期反向代理：把 :81 的请求转给 Next 开发服务器（:3000）。
+#
+# 安全说明（P2-15）：
+# 旧配置 `reverse_proxy localhost:{query.XTransformPort}` 会把任意查询参数当作
+# 目标端口转发，等于把本机所有 localhost 端口（数据库、Redis、内部管理端口……）
+# 通过公网/局域网暴露出去 —— 典型的 SSRF。这里改为固定白名单：
+# 只有列在 @allowed_ports 里的端口才允许转发，其余一律 502。
+# 如需新增端口，请显式加到下面的端口正则里，不要改回通配。
+
 :81 {
+	# 允许转发的端口白名单：3000（next dev）、3001（next dev 备用端口）。
 	@transform_port_query {
-		query XTransformPort=*
+		query XTransformPort=3000
+	}
+	@transform_port_query_alt {
+		query XTransformPort=3001
 	}
 
 	handle @transform_port_query {
-		reverse_proxy localhost:{query.XTransformPort} {
+		reverse_proxy localhost:3000 {
+			header_up Host {host}
+			header_up X-Forwarded-For {remote_host}
+			header_up X-Forwarded-Proto {scheme}
+			header_up X-Real-IP {remote_host}
+		}
+	}
+
+	handle @transform_port_query_alt {
+		reverse_proxy localhost:3001 {
 			header_up Host {host}
 			header_up X-Forwarded-For {remote_host}
 			header_up X-Forwarded-Proto {scheme}

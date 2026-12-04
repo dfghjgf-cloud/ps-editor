@@ -15,6 +15,7 @@ import { Slider } from '@/components/ui/slider'
 import { Input } from '@/components/ui/input'
 import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
+import { getActiveLayer } from '@/lib/editor/layerTree'
 
 interface DropShadowForm { color: string; blur: number; offsetX: number; offsetY: number; opacity: number }
 interface OuterGlowForm { color: string; blur: number; opacity: number }
@@ -32,7 +33,7 @@ function clampNum(v: number, lo: number, hi: number): number {
 function readActiveStyle(): { style: LayerStyle | null; isPixel: boolean } {
   const root = useEditor.getState()
   const doc = root.docs.find(d => d.id === root.activeDocId)
-  const layer = doc ? doc.layers.find(l => l.id === doc.activeLayerId) : undefined
+  const layer = doc ? getActiveLayer(doc) : undefined
   if (layer && layer.kind === 'pixel') return { style: layer.style, isPixel: true }
   return { style: null, isPixel: false }
 }
@@ -159,7 +160,8 @@ export function LayerStyleDialog() {
   const closeDialog = useEditor(s => s.closeDialog)
   const setLayerStyle = useEditor(s => s.setLayerStyle)
 
-  const layer = doc ? doc.layers.find(l => l.id === doc.activeLayerId) ?? null : null
+  // 组内递归：曾用 doc.layers.find 只查顶层，图层组内的像素层读不到样式（表单恒为空）
+  const layer = doc ? getActiveLayer(doc) : null
   const isPixel = layer?.kind === 'pixel'
   const open = dialog?.id === 'layer-style'
 

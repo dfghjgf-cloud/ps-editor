@@ -14,6 +14,7 @@ import { Button } from '@/components/ui/button'
 import { Slider } from '@/components/ui/slider'
 import { Label } from '@/components/ui/label'
 import type { PixelLayer } from '@/lib/editor/types'
+import { getActivePixelLayer } from '@/lib/editor/layerTree'
 
 interface DocDims { w: number; h: number }
 
@@ -21,8 +22,8 @@ export function LiquifyDialog() {
   const closeDialog = useEditor(s => s.closeDialog)
   const previewFilter = useEditor(s => s.previewFilter)
   const doc = useEditor(s => s.docs.find(d => d.id === s.activeDocId))
-  const layer = doc?.layers.find(l => l.id === doc.activeLayerId)
-  const pixelLayer: PixelLayer | null = layer && layer.kind === 'pixel' ? layer : null
+  // 组内递归查找：曾用 doc.layers.find 只查顶层，图层组内的像素层会被误判为不可液化
+  const pixelLayer: PixelLayer | null = doc ? getActivePixelLayer(doc) : null
   const lw = pixelLayer?.canvas.width ?? 0
   const lh = pixelLayer?.canvas.height ?? 0
 
@@ -61,18 +62,14 @@ export function LiquifyDialog() {
     ctx.putImageData(out, 0, 0)
   }, [])
 
-  // Portal 挂载时序：effect 可能先于 canvas ref 就绪执行，改由 ref 回调驱动首绘
+  // Portal 挂载时序：effect 可能先于 canvas ref 就绪执行，改由 ref 回调驱动首绘。
+  // 不要再额外加一个 useEffect 首绘——两者会重复 putImageData 整幅图。
   const attachCanvas = useCallback((node: HTMLCanvasElement | null) => {
     canvasRef.current = node
     if (node) {
       ensureBuffer()
       drawNow()
     }
-  }, [ensureBuffer, drawNow])
-
-  useEffect(() => {
-    ensureBuffer()
-    drawNow()
   }, [ensureBuffer, drawNow])
 
   // 卸载时清理预览
@@ -262,7 +259,12 @@ export function LiquifyDialog() {
                 width={lw}
                 height={lh}
                 className="cursor-crosshair select-none touch-none"
-                style={{ width: Math.round(lw * scale), height: Math.round(lh * scale) }}
+                style={{
+                  width: Math.round(lw * scale),
+                  height: Math.round(lh * scale),
+                  // 缩小显示时用浏览器平滑缩放；放大（scale=1）时保持像素锐利
+                  imageRendering: scale < 1 ? 'auto' : 'pixelated',
+                }}
                 data-testid="liquify-canvas"
                 onPointerDown={onPointerDown}
                 onPointerMove={onPointerMove}

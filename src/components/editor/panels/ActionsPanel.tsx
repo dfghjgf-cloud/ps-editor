@@ -5,22 +5,12 @@
  */
 import { Play, Square, Circle, Trash2 } from 'lucide-react'
 import { useEditor } from '@/lib/editor/store'
+import { COMMAND_LABELS } from '@/lib/editor/commandLabels'
 import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
 
-const COMMAND_LABELS: Record<string, string> = {
-  'auto-tone': '自动色调',
-  'auto-contrast': '自动对比度',
-  'auto-color': '自动颜色',
-  desaturate: '去色',
-  'gaussian-blur': '高斯模糊',
-  'add-layer': '新建图层',
-  'merge-down': '向下合并',
-  flatten: '拼合图像',
-  'rotate-cw': '顺时针旋转90°',
-  'flip-h': '水平翻转',
-  'image-size': '图像大小…',
-}
+// 命令 id → 中文标签：完整映射见 src/lib/editor/commandLabels.ts（P2-48）
+// 曾在此硬编码 12 条，录制到的其它动作全部显示原始英文 id。
 
 export function ActionsPanel() {
   const actions = useEditor(s => s.actions)

@@ -27,8 +27,11 @@ win:
   target:
     - target: nsis
     - target: portable
-  # 可选图标：若无 build/icon.png，electron-builder 自动回退默认图标（见 desktop/README.md 已知限制）
-  icon: build/icon.png
+  # 图标（P2-20）：本仓库未提交二进制资源，故默认注释掉 —— electron-builder 会回退到
+  # Electron 默认图标，构建可正常完成（旧配置指向不存在的 build/icon.png，会刷 warning，
+  # 严格模式下甚至直接失败）。
+  # 若要自定义图标：放置 desktop/build/icon.png（PNG，建议 256×256）后取消下面一行的注释。
+  # icon: build/icon.png
 
 nsis:
   oneClick: false

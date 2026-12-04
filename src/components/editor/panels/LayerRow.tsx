@@ -51,7 +51,10 @@ function Thumb({ layer, size = 30, mask }: { layer: Layer; size?: number; mask?:
     }
     const thumb = compositeLayerThumb(layer, size, size)
     ctx.drawImage(thumb, 0, 0)
-  }, [layer.id, layer.version, layer.kind, mask, size, layer])
+    // 依赖只放「会影响缩略图内容」的标量：layer 对象引用变化（如未来改为深拷贝）
+    // 不应触发全量重算；kind 不会变，也无需列入。
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [layer.id, layer.version, mask, size])
   return (
     <canvas
       ref={ref}
@@ -124,7 +127,6 @@ export function LayerRow({ row, selected, isActive, dropPos, editingName, onActi
             selected && !isActive && 'bg-neutral-600/20',
             !layer.visible && 'opacity-60',
             dropPos === 'into' && 'ring-1 ring-sky-400',
-            dragOverFocus(),
           )}
           style={{ paddingLeft: 8 + row.depth * 14 }}
           onClick={onActivate}
@@ -267,8 +269,4 @@ export function LayerRow({ row, selected, isActive, dropPos, editingName, onActi
       </ContextMenuContent>
     </ContextMenu>
   )
-}
-
-function dragOverFocus(): string {
-  return ''
 }

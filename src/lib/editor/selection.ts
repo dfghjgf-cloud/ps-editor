@@ -101,12 +101,59 @@ export function featherMask(mask: Uint8ClampedArray, w: number, h: number, radiu
   return out
 }
 
-/** 膨胀/腐蚀：blur + 双阈值近似 */
+/**
+ * 膨胀/腐蚀：真正的形态学算子（可分离的「行/列滑窗极值」实现）。
+ *
+ * 曾经的实现是 `blur(px) + 固定阈值(20/235)` 近似，实测**完全不可用**：
+ *  - 半径 ≥ 8px 时模糊后的峰值已低于阈值 20，「扩展」连 1px 都扩不出去；
+ *  - 「收缩」用的阈值 235 在任何半径下都达不到（模糊必然削弱峰值），永远返回空掩码。
+ * 结果是「扩展选区 / 收缩选区 / 边界选区」三个菜单项静默失效。
+ *
+ * 正确语义：膨胀 = 每个像素取其 (2*px+1)² 邻域内的最大值；腐蚀 = 取最小值。
+ * 两者对「先横后纵」可分离，因此复杂度 O(w*h*px) 而非 O(w*h*px²)。
+ * 判定阈值沿用本模块统一的 `> 8` 有效位约定（见 computeBounds / borderMask）。
+ */
+function morphPass(mask: Uint8ClampedArray, w: number, h: number, px: number, dilate: boolean): Uint8ClampedArray {
+  const src = mask
+  const tmp = new Uint8ClampedArray(w * h)
+  // 水平方向
+  for (let y = 0; y < h; y++) {
+    const row = y * w
+    for (let x = 0; x < w; x++) {
+      let v = dilate ? 0 : 255
+      const x0 = Math.max(0, x - px)
+      const x1 = Math.min(w - 1, x + px)
+      for (let xx = x0; xx <= x1; xx++) {
+        const s = src[row + xx]
+        if (dilate) { if (s > v) v = s } else { if (s < v) v = s }
+      }
+      tmp[row + x] = v
+    }
+  }
+  // 垂直方向
+  const out = new Uint8ClampedArray(w * h)
+  for (let x = 0; x < w; x++) {
+    for (let y = 0; y < h; y++) {
+      let v = dilate ? 0 : 255
+      const y0 = Math.max(0, y - px)
+      const y1 = Math.min(h - 1, y + px)
+      for (let yy = y0; yy <= y1; yy++) {
+        const s = tmp[yy * w + x]
+        if (dilate) { if (s > v) v = s } else { if (s < v) v = s }
+      }
+      out[y * w + x] = v
+    }
+  }
+  return out
+}
+
 export function growMask(mask: Uint8ClampedArray, w: number, h: number, px: number, erode: boolean): Uint8ClampedArray {
-  const blurred = featherMask(mask, w, h, Math.abs(px))
+  const r = Math.round(Math.abs(px))
+  if (r < 1) return mask.slice()
+  const morphed = morphPass(mask, w, h, r, !erode)
+  // 保持与全模块一致的有效位语义：> 8 视为选中，其余归零
   const out = emptyMask(w, h)
-  const t = erode ? 235 : 20
-  for (let i = 0; i < w * h; i++) out[i] = blurred[i] > t ? MASK_ON : 0
+  for (let i = 0; i < w * h; i++) out[i] = morphed[i] > 8 ? MASK_ON : 0
   return out
 }
 
@@ -277,6 +324,44 @@ export function colorRangeMask(data: Uint8ClampedArray, w: number, h: number, co
     if (dr * dr + dg * dg + db * db + da * da * 0.25 <= tol2) out[i] = MASK_ON
   }
   return out
+}
+
+/**
+ * 按选区掩码把 filtered 线性混合回 orig：out = orig*(1-m/255) + filtered*(m/255)。
+ *
+ * 这是滤镜/调整作用于选区时的**唯一**语义（羽化边缘按 alpha 平滑过渡）。
+ * 曾经主线程回退路径用 `mask <= 8` 硬阈值整像素回填，与 Worker 路径结果不一致。
+ *
+ * @param filtered 滤镜/调整后的像素（原地被覆盖为混合结果）
+ * @param orig     原始像素快照（必须与 filtered 长度相同且未被修改）
+ * @param mask     选区掩码（长度 = w*h），按行优先
+ * @param w,h      处理区域尺寸（mask 也按这个尺寸索引）
+ */
+export function applyMaskMix(
+  filtered: Uint8ClampedArray,
+  orig: Uint8ClampedArray,
+  mask: Uint8ClampedArray,
+  w: number,
+  h: number,
+): void {
+  const n = Math.min(filtered.length, orig.length, w * h * 4)
+  for (let i = 0; i < w * h; i++) {
+    const a = mask[i] / 255
+    if (a >= 1) continue // 完全选中，保留 filtered
+    const o = i * 4
+    if (o + 3 >= n) break
+    if (a <= 0) {
+      // 完全未选中：还原原值
+      filtered[o] = orig[o]
+      filtered[o + 1] = orig[o + 1]
+      filtered[o + 2] = orig[o + 2]
+      filtered[o + 3] = orig[o + 3]
+      continue
+    }
+    for (let k = 0; k < 4; k++) {
+      filtered[o + k] = orig[o + k] * (1 - a) + filtered[o + k] * a
+    }
+  }
 }
 
 /** 点是否在选区内（掩码查询） */

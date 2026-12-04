@@ -12,6 +12,7 @@ import { useEditor } from '@/lib/editor/store'
 import type { DialogId } from '@/lib/editor/types'
 import { applyFilterOp } from '@/lib/editor/filterOps'
 import { runFilterInWorker, cancelFilterWorker, downsampleCanvas } from '@/lib/editor/filterWorkerClient'
+import { getLayer, getActivePixelLayer } from '@/lib/editor/layerTree'
 import { notify } from '@/lib/editor/notify'
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Button } from '@/components/ui/button'
@@ -44,7 +45,7 @@ export function FilterDialog({ id, meta }: { id: DialogId; meta: FilterMetaDef }
   useEffect(() => {
     const st = useEditor.getState()
     const d = st.docs.find(x => x.id === st.activeDocId)
-    const layer = d?.layers.find(l => l.id === d?.activeLayerId)
+    const layer = d ? getLayer(d, d.activeLayerId) : null
     if (!d || !layer || layer.kind !== 'pixel') return
     layerIdRef.current = layer.id
     const snap = document.createElement('canvas')
@@ -81,23 +82,39 @@ export function FilterDialog({ id, meta }: { id: DialogId; meta: FilterMetaDef }
     return new Uint8ClampedArray(small.canvas.width * small.canvas.height).map((_, i) => sData.data[i * 4 + 3])
   }
 
+  /**
+   * 尺度类参数必须按降采样比例缩放，否则预览与实际结果不符。
+   * 例：4000px 图在 1024px 预览上算「马赛克 cell=8」，放大回 4000 后实际格子约 31px。
+   */
+  const scaleParams = (p: Record<string, number>, scale: number): Record<string, number> => {
+    if (scale === 1) return p
+    const SCALED_KEYS = new Set(['radius', 'cell', 'distance', 'size', 'height', 'strength'])
+    const out: Record<string, number> = { ...p }
+    for (const k of Object.keys(out)) {
+      if (SCALED_KEYS.has(k)) out[k] = Math.max(1, Math.round(out[k] * scale))
+    }
+    return out
+  }
+
   const runPreview = async (): Promise<void> => {
     const snap = snapshotRef.current
     const st = useEditor.getState()
     const d = st.docs.find(x => x.id === st.activeDocId)
-    const layer = d?.layers.find(l => l.id === layerIdRef.current)
+    const layer = d ? getLayer(d, layerIdRef.current) : null
     if (!snap || !d || !layer || layer.kind !== 'pixel') return
     const { canvas: small, scale } = downsampleCanvas(snap)
     const sctx = small.getContext('2d')
     if (!sctx) return
     const img = sctx.getImageData(0, 0, small.width, small.height)
     const mask = maskRef.current ? downsampleMask(maskRef.current, snap.width, snap.height, scale) : null
-    let out = await runFilterInWorker(filterId, small.width, small.height, img.data, mask, params)
+    // 预览用缩放后的参数，使预览画面与最终全分辨率结果一致
+    const previewParams = scaleParams(params, scale)
+    let out = await runFilterInWorker(filterId, small.width, small.height, img.data, mask, previewParams)
     if (!out) {
       // 回退：主线程同步（与 worker 同一算子 + mask 混合）
       if (mask) {
         const orig = new Uint8ClampedArray(img.data)
-        applyFilterOp(filterId, img.data, small.width, small.height, params)
+        applyFilterOp(filterId, img.data, small.width, small.height, previewParams)
         for (let i = 0; i < small.width * small.height; i++) {
           const m = mask[i] / 255
           if (m >= 1) continue
@@ -105,7 +122,7 @@ export function FilterDialog({ id, meta }: { id: DialogId; meta: FilterMetaDef }
           for (let k = 0; k < 4; k++) img.data[o + k] = orig[o + k] * (1 - m) + img.data[o + k] * m
         }
       } else {
-        applyFilterOp(filterId, img.data, small.width, small.height, params)
+        applyFilterOp(filterId, img.data, small.width, small.height, previewParams)
       }
       out = img.data
     }
@@ -166,7 +183,9 @@ export function FilterDialog({ id, meta }: { id: DialogId; meta: FilterMetaDef }
     closeDialog()
   }
 
-  const activeOk = !!doc && doc.layers.find(l => l.id === doc.activeLayerId)?.kind === 'pixel'
+  // 注意：必须用 getActivePixelLayer（组内递归）。曾用 doc.layers.find 只查顶层，
+  // 导致「图层组内的像素层」被误判为不可滤镜，对话框常驻提示「滤镜需要选中像素图层」。
+  const activeOk = !!doc && getActivePixelLayer(doc) !== null
 
   return (
     <Dialog open onOpenChange={o => !o && closeDialog()}>

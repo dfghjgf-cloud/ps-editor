@@ -6,9 +6,10 @@
  */
 import { useEffect, useState } from 'react'
 import { useEditor, HISTORY_BUDGET_BYTES } from '@/lib/editor/store'
-import { TOOLS } from '@/lib/editor/types'
+import { TOOLS, ZOOM_MIN, ZOOM_MAX } from '@/lib/editor/types'
 import { formatBytes } from '@/lib/editor/historyCore'
-import { rgbToHex } from '@/lib/editor/canvasUtil'
+import { clamp, rgbToHex } from '@/lib/editor/canvasUtil'
+import { sampleMainCanvasPixel } from '@/lib/editor/canvasRegistry'
 import { cn } from '@/lib/utils'
 
 function ZoomInput({ docId }: { docId: string }) {
@@ -21,7 +22,8 @@ function ZoomInput({ docId }: { docId: string }) {
     const pct = parseFloat(value.replace('%', ''))
     setEditing(false)
     if (!Number.isFinite(pct) || pct <= 0) return
-    const z = Math.max(12.5, Math.min(3200, pct)) / 100
+    // 统一使用 ZOOM_MIN/ZOOM_MAX（曾在此硬编码 12.5%，与画布滚轮的 3.125% 不一致）
+    const z = clamp(pct / 100, ZOOM_MIN, ZOOM_MAX)
     if (docId) setView(docId, { zoom: z })
   }
 
@@ -37,7 +39,7 @@ function ZoomInput({ docId }: { docId: string }) {
           if (e.key === 'Enter') commit()
           if (e.key === 'Escape') setEditing(false)
         }}
-        aria-label="缩放百分比（12.5–3200）"
+        aria-label={`缩放百分比（${Math.round(ZOOM_MIN * 100)}–${Math.round(ZOOM_MAX * 100)}）`}
       />
     )
   }
@@ -54,26 +56,22 @@ function ZoomInput({ docId }: { docId: string }) {
   )
 }
 
-/** 光标处颜色：effect 中从主画布（设备像素）按视图换算采样 */
+/** 光标处颜色：从画布注册表取主画布（设备像素）按视图换算采样（P2-29） */
 function useCursorColor(pos: { x: number; y: number } | null): string | null {
   const docId = useEditor(s => s.activeDocId)
   const view = useEditor(s => (s.activeDocId ? s.views[s.activeDocId] : undefined))
   const [sampled, setSampled] = useState<string | null>(null)
   useEffect(() => {
     if (!pos || !docId || !view) return
+    // 防抖：pointermove 约 80ms 一次，30ms 延迟把连续移动合并成一次采样
     const t = window.setTimeout(() => {
-      const cv = document.querySelector('canvas[data-canvas-main]') as HTMLCanvasElement | null
-      if (!cv) return
+      // 画布由 CanvasStage 登记；未挂载/尺寸为 0/越界/被污染时 sampleMainCanvasPixel 返回 null
       const dpr = Math.min(2, window.devicePixelRatio || 1)
-      const sx = Math.round((view.panX + pos.x * view.zoom) * dpr)
-      const sy = Math.round((view.panY + pos.y * view.zoom) * dpr)
-      try {
-        const d = cv.getContext('2d', { willReadFrequently: true })
-          ?.getImageData(sx, sy, 1, 1).data
-        if (d) setSampled(rgbToHex(d[0], d[1], d[2]))
-      } catch {
-        // 采样失败静默
-      }
+      const px = sampleMainCanvasPixel(
+        (view.panX + pos.x * view.zoom) * dpr,
+        (view.panY + pos.y * view.zoom) * dpr,
+      )
+      if (px) setSampled(rgbToHex(px.r, px.g, px.b))
     }, 30)
     return () => window.clearTimeout(t)
   }, [pos, docId, view])

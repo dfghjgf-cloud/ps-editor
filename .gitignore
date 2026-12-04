@@ -55,3 +55,6 @@ server.log
 
 # WorkBuddy 本地产物（含清理备份）
 /.workbuddy/
+
+# DSH 沙箱 ACL 诊断产物（本机环境相关，不应入库）
+/.dsh-acl-report/

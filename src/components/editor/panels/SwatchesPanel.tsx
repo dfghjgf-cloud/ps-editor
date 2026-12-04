@@ -38,7 +38,8 @@ export function SwatchesPanel() {
             }}
             onContextMenu={e => {
               e.preventDefault()
-              removeSwatch(hex)
+              // 右键删除需二次确认：色板删除不进历史、无法撤销，误触即永久丢失
+              if (window.confirm(`删除色板 ${hex}？`)) removeSwatch(hex)
             }}
           />
         ))}

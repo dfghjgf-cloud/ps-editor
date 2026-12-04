@@ -9,15 +9,15 @@ import { Input } from '@/components/ui/input'
 import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
 import type { TextLayer } from '@/lib/editor/types'
+import { getActiveTextLayer } from '@/lib/editor/layerTree'
 
 export function ParagraphPanel() {
   const doc = useEditor(s => s.docs.find(d => d.id === s.activeDocId) ?? null)
   const updateTextEdit = useEditor(s => s.updateTextEdit)
   const commitAdjust = useEditor(s => s.commitAdjustParams)
   const convertTextMode = useEditor(s => s.convertTextMode)
-  const activeLayerId = doc?.activeLayerId ?? null
-  const layer = doc?.layers.find(l => l.id === activeLayerId)
-  const textLayer: TextLayer | null = layer && layer.kind === 'text' ? layer : null
+  // 组内递归：曾用 doc.layers.find 只查顶层，图层组内的文字层在段落面板里恒提示「选中文字图层」
+  const textLayer: TextLayer | null = doc ? getActiveTextLayer(doc) : null
 
   if (!doc) return <div className="p-3 text-[11px] text-neutral-500">无文档</div>
   if (!textLayer) return <div className="p-3 text-[11px] text-neutral-500">选中文字图层后可设置段落属性</div>

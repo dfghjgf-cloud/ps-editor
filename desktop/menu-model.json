@@ -29,7 +29,7 @@
       },
       {
         "label": "存储为…",
-        "command": "save",
+        "command": "save-as",
         "accelerator": "CmdOrCtrl+Shift+S"
       },
       {
@@ -37,7 +37,7 @@
       },
       {
         "label": "快速导出为 PNG",
-        "command": "export"
+        "command": "export-png"
       },
       {
         "label": "导出为…",

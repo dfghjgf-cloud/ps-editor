@@ -3,14 +3,16 @@
  * 对照 spec/interactions.md §5 与 spec/shortcuts.md
  */
 import { create } from 'zustand'
+import { subscribeWithSelector } from 'zustand/middleware'
 import type {
   AdjustmentKind, BlendMode, BBox, BrushOptions, ClipboardBitmap, CropState, CurvePoint, DialogId, Doc, GroupLayer, HistoryEntry, Layer, LayerStyle, PixelLayer, Selection, TextLayer, TextWarp, ToolId, TransformFloat, TransformState, VectorPath, ViewState, XformMode
 } from './types'
 import { ADJUSTMENTS } from './types'
+import { countGroups, findLayerNode, getLayer, getActiveLayer, isDescendant, mapLayersDeep } from './layerTree'
 import { clamp, copyCanvas, createCanvas, ctx2d, hexToRgb } from './canvasUtil'
-import { compositeDoc, compositeFlatten, meshWarpRect } from './render'
+import { compositeDoc, compositeFlatten, meshWarpRect, textBitmap } from './render'
 import {
-  MASK_ON, combineMasks, emptyMask, extractSelection, borderMask, smoothMask, transformMaskAffine,
+  MASK_ON, applyMaskMix, combineMasks, emptyMask, extractSelection, borderMask, smoothMask, transformMaskAffine,
   growMask, invertMask, makeSelection, rasterizeContours, colorRangeMask, traceContours
 } from './selection'
 import { applyAdjustment } from './adjustments'
@@ -18,6 +20,7 @@ import { applyFilterOp } from './filterOps'
 import { autoColorParams, autoContrastParams, autoDesaturate, autoLevelsParams } from './auto'
 import { collectVersions, collectStructure, metaOf, applyMeta, formatBytes, needsFull } from './historyCore'
 import { notify } from './notify'
+import { emitViewCommand } from './viewBus'
 import { addRecentFile } from './persistence'
 
 let uidCounter = 0
@@ -27,44 +30,9 @@ function uid(): string {
 }
 
 // ---------- 图层树查找（含图层组内递归） ----------
-function findLayerNode(doc: Doc, id: string | null): { layer: Layer; parent: Layer[] } | null {
-  if (!id) return null
-  const search = (arr: Layer[]): { layer: Layer; parent: Layer[] } | null => {
-    for (const l of arr) {
-      if (l.id === id) return { layer: l, parent: arr }
-      if (l.kind === 'group') {
-        const hit = search(l.children)
-        if (hit) return hit
-      }
-    }
-    return null
-  }
-  return search(doc.layers)
-}
-
-function getLayer(doc: Doc, id: string | null): Layer | null {
-  return findLayerNode(doc, id)?.layer ?? null
-}
-
-/** 递归统计图层组数量（编组命名用） */
-function countGroups(arr: Layer[]): number {
-  let n = 0
-  for (const l of arr) {
-    if (l.kind === 'group') {
-      n++
-      n += countGroups(l.children)
-    }
-  }
-  return n
-}
-
-/** 深度遍历图层树（含图层组 children），原地对每个图层应用 fn */
-function mapLayersDeep(arr: Layer[], fn: (l: Layer) => void): void {
-  for (const l of arr) {
-    fn(l)
-    if (l.kind === 'group') mapLayersDeep(l.children, fn)
-  }
-}
+// 统一从 layerTree.ts 导入：tools.ts 等模块也需要同一套递归语义，
+// 曾因各自实现 doc.layers.find 导致组内图层上的工具全部失效。
+// findLayerNode / getLayer / mapLayersDeep / countGroups 在下方按需再导出。
 
 // ============ 差分历史引擎（整改任务书 2.3） ============
 const HISTORY_MAX = 30
@@ -128,7 +96,9 @@ function makeDeltaEntry(doc: Doc, prev: HistoryEntry, label: string, mergeKey?: 
   walk(doc.layers)
   if (doc.selection && doc.selection !== prev.selectionLiveRef) bytes += doc.selection.mask.byteLength
   if (doc.lastSelection && doc.lastSelection !== prev.selectionLiveRef) bytes += doc.lastSelection.mask.byteLength
-  bytes += doc.savedSelections.reduce((a, s) => a + s.mask.byteLength, 0)
+  // 注意：不要累加 savedSelections 的字节。delta 条目只保存 meta 的**引用**（写时复制共享），
+  // 并未复制 mask；把它计入每条 delta 会让 historyBytes 严重虚高，
+  // 导致 enforceBudget 提前物化/丢弃历史，实际可用撤销步数远少于 HISTORY_MAX。
   return {
     label, mergeKey,
     bytes,
@@ -209,19 +179,21 @@ function enforceBudget(doc: Doc): void {
     doc.historyBytes -= dropped?.bytes ?? 0
   }
   // 3) 仍超限 → 物化最旧并丢弃（保证 entry0 恒为 full）
-  while (doc.historyBytes > HISTORY_BUDGET_BYTES && doc.history.length > 1) {
+  //    保护：不能把「当前所处条目」丢掉，否则用户编辑会被静默回退到更早状态。
+  while (doc.historyBytes > HISTORY_BUDGET_BYTES && doc.history.length > 1 && doc.historyIndex > 1) {
     materializeEntry(doc, 1)
     const dropped = doc.history.shift()
     doc.historyBytes -= dropped?.bytes ?? 0
     doc.historyIndex--
   }
-  while (doc.history.length > HISTORY_MAX && doc.history.length > 1 && doc.historyIndex > 0) {
+  while (doc.history.length > HISTORY_MAX && doc.history.length > 1 && doc.historyIndex > 1) {
     materializeEntry(doc, 1)
     const dropped = doc.history.shift()
     doc.historyBytes -= dropped?.bytes ?? 0
     doc.historyIndex--
   }
   if (doc.historyIndex < 0) doc.historyIndex = 0
+  if (doc.historyIndex >= doc.history.length) doc.historyIndex = doc.history.length - 1
   recomputeHistoryBytes(doc)
 }
 
@@ -265,22 +237,11 @@ function restoreSnapshot(doc: Doc, snap: Doc): void {
 }
 
 /**
- * 自动保存调度（整改任务书 2.2）：commit 后防抖 3s 写 IndexedDB。
- * 实现位于 persistence.ts；此处仅引用，避免循环依赖在模块顶层执行。
+ * 自动保存调度。
+ * 说明：实际生效的自动快照在 Editor.tsx 的 useEditor.subscribe（防抖 3s → saveSessionSnapshot）。
+ * 这里曾有一套 registerAutosave/scheduleAutosave 平行实现，但全项目无人调用 registerAutosave，
+ * 属于死代码且会与 Editor 的订阅互相 clearTimeout，故已移除。
  */
-let autosaveTimer: ReturnType<typeof setTimeout> | null = null
-let autosaveFn: ((get: () => EditorStore, docId: string) => void) | null = null
-export function registerAutosave(fn: (get: () => EditorStore, docId: string) => void): void {
-  autosaveFn = fn
-}
-function scheduleAutosave(get: () => EditorStore, docId: string): void {
-  if (!autosaveFn) return
-  if (autosaveTimer) clearTimeout(autosaveTimer)
-  autosaveTimer = setTimeout(() => {
-    autosaveTimer = null
-    if (autosaveFn) autosaveFn(get, docId)
-  }, 3000)
-}
 
 function cloneDoc(doc: Doc): Doc {
   return {
@@ -588,9 +549,13 @@ export interface EditorStore {
 
   // ---- 杂项 ----
   markDirty: () => void
+  /** 仅刷新渲染，不置 dirty（拖拽预览/临时轮廓用） */
+  repaint: () => void
   bumpLayerVersion: (id: string) => void
   setCloneSource: (p: { x: number; y: number } | null) => void
   saveProject: () => void
+  /** 保存并等待落盘（桌面「保存并关闭」必须先 await）；true=已保存 */
+  saveProjectAsync: (opts?: { forceDialog?: boolean }) => Promise<boolean>
   loadProject: (json: string) => Promise<void>
   exportAs: (format: 'png' | 'jpeg' | 'webp', quality: number, opts?: { filename?: string; scalePct?: number; background?: string | null; selectionBounds?: import('./types').BBox | null; silent?: boolean; onBlob?: (blob: Blob) => void }) => void
   fill: (color: string) => void
@@ -602,18 +567,36 @@ function activeDoc(state: EditorStore): Doc | null {
   return state.docs.find(d => d.id === state.activeDocId) ?? null
 }
 
-/** 原地修改活动文档后浅克隆 doc 对象，保证订阅组件能感知更新（React 重渲染） */
-function mutateDoc(state: EditorStore, fn: (doc: Doc) => void): void {
+/**
+ * zustand 的 set 引用（在 create 初始化时捕获）。
+ * mutateDoc 通过它统一通知订阅者，避免各 action 忘记补 set() 导致
+ * 「状态改了但 UI 不更新」（参考线/网格/对齐曾因此静默失效）。
+ */
+let storeSet: ((partial: Partial<EditorStore> | ((s: EditorStore) => Partial<EditorStore>)) => void) | null = null
+
+/**
+ * 原地修改活动文档，然后统一发布新 docs 数组。
+ * @param opts.keepDirty 仅刷新渲染时置 true，不把文档标记为「未保存」
+ */
+function mutateDoc(state: EditorStore, fn: (doc: Doc) => void, opts?: { keepDirty?: boolean }): void {
   const doc = activeDoc(state)
   if (!doc) return
   fn(doc)
   doc.version++
-  doc.dirty = true
+  if (!opts?.keepDirty) doc.dirty = true
+  if (storeSet) {
+    storeSet(s => ({ docs: s.docs.map(d => (d.id === doc.id ? { ...doc } : d)) }))
+    return
+  }
   const idx = state.docs.findIndex(d => d.id === doc.id)
   if (idx >= 0) state.docs[idx] = { ...doc }
 }
 
-export const useEditor = create<EditorStore>((set, get) => ({
+// subscribeWithSelector：让 useEditor.subscribe(selector, listener) 只在该切片变化时回调，
+// 避免「每帧绘制都触发标题同步/UI 持久化」的性能问题。
+export const useEditor = create<EditorStore>()(subscribeWithSelector((set, get) => {
+  storeSet = set
+  return {
   docs: [],
   activeDocId: null,
   views: {},
@@ -668,7 +651,7 @@ export const useEditor = create<EditorStore>((set, get) => ({
     set(s => ({
       docs: [...s.docs, doc],
       activeDocId: doc.id,
-      views: { ...s.views, [doc.id]: { zoom: 0, panX: 0, panY: 0 } }, // zoom 0 = 待 fit
+      views: { ...s.views, [doc.id]: { zoom: 1, panX: 0, panY: 0, needsFit: true } }, // needsFit = 待 CanvasStage 适配
       docCounter: st.docCounter + 1,
     }))
   },
@@ -688,7 +671,7 @@ export const useEditor = create<EditorStore>((set, get) => ({
     set(s => ({
       docs: [...s.docs, doc],
       activeDocId: doc.id,
-      views: { ...s.views, [doc.id]: { zoom: 0, panX: 0, panY: 0 } },
+      views: { ...s.views, [doc.id]: { zoom: 1, panX: 0, panY: 0, needsFit: true } },
       docCounter: s.docCounter + 1,
     }))
   },
@@ -748,7 +731,7 @@ export const useEditor = create<EditorStore>((set, get) => ({
     copy.history = [dupEntry]
     copy.historyBytes = dupEntry.bytes
     copy.historyIndex = 0
-    set(s => ({ docs: [...s.docs, copy], activeDocId: copy.id, views: { ...s.views, [copy.id]: { zoom: 0, panX: 0, panY: 0 } } }))
+    set(s => ({ docs: [...s.docs, copy], activeDocId: copy.id, views: { ...s.views, [copy.id]: { zoom: 1, panX: 0, panY: 0, needsFit: true } } }))
   },
   setView: (docId, v) => {
     set(s => {
@@ -842,7 +825,6 @@ export const useEditor = create<EditorStore>((set, get) => ({
     doc.version++
     enforceBudget(doc)
     set(s => ({ docs: s.docs.map(d => (d.id === doc.id ? { ...doc } : d)) }))
-    scheduleAutosave(get, doc.id)
   },
   undo: () => {
     const doc = activeDoc(get())
@@ -1076,7 +1058,7 @@ export const useEditor = create<EditorStore>((set, get) => ({
       const l = getLayer(doc, id)
       if (l && (l.kind === 'pixel' || l.kind === 'text')) {
         l.clipped = !l.clipped
-        doc.dirty = true
+        l.version++
       } else {
         notify('info', '仅像素/文字图层可创建剪贴蒙版')
       }
@@ -1093,14 +1075,13 @@ export const useEditor = create<EditorStore>((set, get) => ({
   setLayerLocked: (id, locked) => {
     mutateDoc(get(), (doc) => {
       const l = getLayer(doc, id)
-      if (l) l.locked = locked
+      if (l) { l.locked = locked; l.version++ }
     })
-    set(s => ({ docs: [...s.docs] }))
   },
   setLayerLabelColor: (id, color) => {
     mutateDoc(get(), (doc) => {
       const l = getLayer(doc, id)
-      if (l) l.labelColor = color
+      if (l) { l.labelColor = color; l.version++ }
     })
     get().commit('图层颜色标记')
   },
@@ -1130,22 +1111,16 @@ export const useEditor = create<EditorStore>((set, get) => ({
     mutateDoc(get(), (doc) => {
       const l = getLayer(doc, id)
       if (l && l.kind === 'group') l.expanded = !l.expanded
-    })
-    set(s => ({ docs: [...s.docs] }))
+    }, { keepDirty: true }) // 展开/折叠是纯 UI 状态，不应把文档标记为未保存
   },
   /** 通用图层移动（图层面板拖拽）：拖入组 / 组间移动 / 顶层重排 */
   moveLayerGeneric: (dragId, targetId, position) => {
     const doc = activeDoc(get())
     if (!doc) return
     if (dragId === targetId) return
-    // 防止把组拖进自己的后代
-    const isDescendant = (root: Layer, id: string): boolean => {
-      if (root.id === id) return true
-      if (root.kind === 'group') return root.children.some(c => isDescendant(c, id))
-      return false
-    }
     const dragLayer = getLayer(doc, dragId)
     if (!dragLayer) return
+    // 防止把组拖进自己的后代（isDescendant 来自 layerTree.ts）
     if (targetId && isDescendant(dragLayer, targetId)) {
       notify('warn', '不能把图层移动到它自己的子级中')
       return
@@ -1181,46 +1156,51 @@ export const useEditor = create<EditorStore>((set, get) => ({
   renameLayer: (id, name) => {
     mutateDoc(get(), (doc) => {
       const l = getLayer(doc, id)
-      if (l) l.name = name
+      if (l) { l.name = name; l.version++ }
     })
-    set(s => ({ docs: [...s.docs] }))
   },
+  /** 重排图层：支持组内图层（在所属父数组内重排） */
   reorderLayer: (id, toIndex) => {
     mutateDoc(get(), (doc) => {
-      const idx = doc.layers.findIndex(l => l.id === id)
+      const node = findLayerNode(doc, id)
+      if (!node) return
+      const arr = node.parent
+      const idx = arr.findIndex(l => l.id === id)
       if (idx < 0) return
-      const [layer] = doc.layers.splice(idx, 1)
-      const target = clamp(toIndex > idx ? toIndex - 1 : toIndex, 0, doc.layers.length)
-      doc.layers.splice(target, 0, layer)
+      const [layer] = arr.splice(idx, 1)
+      const target = clamp(toIndex > idx ? toIndex - 1 : toIndex, 0, arr.length)
+      arr.splice(target, 0, layer)
       doc.activeLayerId = id
     })
     get().commit('排列图层')
   },
+  /** 上移/下移/置顶/置底：在所属父数组内移动 */
   moveLayerOrder: (dir) => {
     const doc = activeDoc(get())
     if (!doc || !doc.activeLayerId) return
-    const idx = doc.layers.findIndex(l => l.id === doc.activeLayerId)
+    const node = findLayerNode(doc, doc.activeLayerId)
+    if (!node) return
+    const arr = node.parent
+    const idx = arr.findIndex(l => l.id === doc.activeLayerId)
     if (idx < 0) return
     let target = idx
-    if (dir === 'top') target = doc.layers.length - 1
+    if (dir === 'top') target = arr.length - 1
     else if (dir === 'bottom') target = 0
-    else if (dir === 'up') target = Math.min(doc.layers.length - 1, idx + 1)
+    else if (dir === 'up') target = Math.min(arr.length - 1, idx + 1)
     else target = Math.max(0, idx - 1)
     if (target !== idx) get().reorderLayer(doc.activeLayerId, target)
   },
   setLayerVisible: (id, v) => {
     mutateDoc(get(), (doc) => {
       const l = getLayer(doc, id)
-      if (l) l.visible = v
+      if (l) { l.visible = v; l.version++ }
     })
-    set(s => ({ docs: [...s.docs] }))
   },
   setLayerOpacity: (id, v) => {
     mutateDoc(get(), (doc) => {
       const l = getLayer(doc, id)
-      if (l) l.opacity = clamp(v, 0, 100)
+      if (l) { l.opacity = clamp(v, 0, 100); l.version++ }
     })
-    set(s => ({ docs: [...s.docs] }))
   },
   commitLayerOpacity: (id) => {
     const doc = activeDoc(get())
@@ -1230,18 +1210,15 @@ export const useEditor = create<EditorStore>((set, get) => ({
   setLayerBlend: (id, m) => {
     mutateDoc(get(), (doc) => {
       const l = getLayer(doc, id)
-      if (l) l.blendMode = m
+      if (l) { l.blendMode = m; l.version++ }
     })
-    set(s => ({ docs: [...s.docs] }))
     get().commit('混合模式')
   },
   setLayerOffset: (id, x, y) => {
     mutateDoc(get(), (doc) => {
       const l = getLayer(doc, id)
-      if (l && l.kind === 'pixel') { l.x = x; l.y = y }
-      if (l && l.kind === 'text') { l.x = x; l.y = y }
+      if (l && (l.kind === 'pixel' || l.kind === 'text')) { l.x = x; l.y = y; l.version++ }
     })
-    set(s => ({ docs: [...s.docs] }))
   },
   mergeDown: () => {
     mutateDoc(get(), (d) => {
@@ -1267,11 +1244,27 @@ export const useEditor = create<EditorStore>((set, get) => ({
   },
   mergeVisible: () => {
     mutateDoc(get(), (doc) => {
+      // 递归剔除不可见图层与空组：只过滤顶层会让组内的隐藏子层仍被合成进来
+      const pruneHidden = (arr: Layer[]): Layer[] => {
+        const out: Layer[] = []
+        for (const l of arr) {
+          if (!l.visible) continue
+          if (l.kind === 'group') {
+            const children = pruneHidden(l.children)
+            if (children.length > 0) out.push({ ...l, children })
+          } else {
+            out.push(l)
+          }
+        }
+        return out
+      }
       const merged = makePixelLayer('合并图层', doc.width, doc.height)
-      const visibleDoc: Doc = { ...doc, layers: doc.layers.filter(l => l.visible) }
-      compositeDoc(visibleDoc, merged.canvas)
-      doc.layers = [merged]
+      compositeDoc({ ...doc, layers: pruneHidden(doc.layers) }, merged.canvas)
+      // 隐藏层按 PS 语义保留（合并可见图层不应删除不可见图层）
+      const hidden = doc.layers.filter(l => !l.visible)
+      doc.layers = [merged, ...hidden]
       doc.activeLayerId = merged.id
+      doc.selectedLayerIds = [merged.id]
     })
     get().commit('合并可见图层')
   },
@@ -1291,8 +1284,9 @@ export const useEditor = create<EditorStore>((set, get) => ({
       const l = node.layer
       if (l.kind === 'pixel') return
       const px = makePixelLayer(l.name, doc.width, doc.height)
-      px.x = 0; px.y = 0
-      const unclipped: Layer = l.kind === 'group' ? { ...l, clipped: false } : { ...l, clipped: false }
+      // px.x/px.y 保持 makePixelLayer 的默认 0：compositeDoc 会把源层自身的 x/y 偏移
+      // 烘进文档坐标的像素里，再叠一次偏移就会翻倍。
+      const unclipped: Layer = { ...l, clipped: false }
       compositeDoc({ ...doc, layers: [unclipped] } as Doc, px.canvas)
       const idx = node.parent.findIndex(x => x.id === l.id)
       node.parent[idx] = px
@@ -1356,7 +1350,6 @@ export const useEditor = create<EditorStore>((set, get) => ({
       const l = getLayer(doc, id)
       if (l && l.kind === 'pixel' && l.mask) l.editingMask = editing
     })
-    set(s => ({ docs: [...s.docs] }))
   },
 
   // ============ 调整 ============
@@ -1379,23 +1372,24 @@ export const useEditor = create<EditorStore>((set, get) => ({
   setAdjustParams: (id, params) => {
     mutateDoc(get(), (doc) => {
       const l = getLayer(doc, id)
-      if (l && l.kind === 'adjustment') l.params = { ...l.params, ...params }
+      // version++ 必须加：差分历史按 version 判定变更，缺了会导致调整参数改动无法撤销
+      if (l && l.kind === 'adjustment') { l.params = { ...l.params, ...params }; l.version++ }
     })
-    set(s => ({ docs: [...s.docs] }))
   },
   setCurvePoints: (id, points) => {
     mutateDoc(get(), (doc) => {
       const l = getLayer(doc, id)
       if (l && l.kind === 'adjustment') {
         ;(l as unknown as { curvePoints?: CurvePoint[] }).curvePoints = points.map(p => ({ ...p }))
+        l.version++
       }
     })
-    set(s => ({ docs: [...s.docs] }))
   },
   commitAdjustParams: (id) => {
     const doc = activeDoc(get())
     const l = doc ? getLayer(doc, id) : null
-    if (l && l.kind === 'adjustment') get().commit(`修改 ${l.name}`)
+    // 调整层与文字层都应进历史：段落面板等调用本函数提交文字属性
+    if (l) get().commit(`修改 ${l.name}`)
   },
   applyAdjustmentDirect: (kind, params, curvePoints) => {
     const doc = activeDoc(get())
@@ -1413,22 +1407,20 @@ export const useEditor = create<EditorStore>((set, get) => ({
     if (w <= 0 || h <= 0) return
     const ctx = ctx2d(l.canvas)
     const img = ctx.getImageData(x0, y0, w, h)
+    // 选区外/羽化边缘必须用与滤镜、调整图层**完全相同**的线性混合语义。
+    // 曾用 `mask <= 8` 硬阈值 + 逐像素 getImageData 回填原值：
+    //   ① 羽化边缘被硬切成锯齿，与调整图层（applyMaskMix）结果不一致；
+    //   ② 每个像素一次 getImageData，4000×3000 选区等于 1200 万次 GPU 回读。
+    const orig = sel ? new Uint8ClampedArray(img.data) : null
     applyAdjustment(kind, img.data, params, curvePoints ? { curvePoints } : undefined)
-    // 有选区时限制作用范围
-    if (sel) {
-      for (let y = 0; y < h; y++) {
-        for (let x = 0; x < w; x++) {
-          if (sel.mask[(y + y0) * doc.width + (x + x0)] <= 8) {
-            const i = (y * w + x) * 4
-            // 还原该像素
-            const orig = ctx2d(l.canvas).getImageData(x0 + x, y0 + y, 1, 1)
-            img.data[i] = orig.data[0]
-            img.data[i + 1] = orig.data[1]
-            img.data[i + 2] = orig.data[2]
-            img.data[i + 3] = orig.data[3]
-          }
+    if (sel && orig) {
+      const sub = new Uint8ClampedArray(w * h)
+      for (let yy = 0; yy < h; yy++) {
+        for (let xx = 0; xx < w; xx++) {
+          sub[yy * w + xx] = sel.mask[(y0 + yy) * doc.width + (x0 + xx)]
         }
       }
+      applyMaskMix(img.data, orig, sub, w, h)
     }
     ctx.putImageData(img, x0, y0)
     l.version++
@@ -1458,14 +1450,15 @@ export const useEditor = create<EditorStore>((set, get) => ({
     const orig = new Uint8ClampedArray(d)
     if (!applyFilterOp(filterId, d, w, h, params)) return
     if (sel) {
-      for (let i = 0; i < w * h; i++) {
-        if (sel.mask[(y0 + ((i / w) | 0)) * doc.width + (x0 + (i % w))] <= 8) {
-          d[i * 4] = orig[i * 4]
-          d[i * 4 + 1] = orig[i * 4 + 1]
-          d[i * 4 + 2] = orig[i * 4 + 2]
-          d[i * 4 + 3] = orig[i * 4 + 3]
+      // 与 Worker 路径同一语义：按掩码 alpha 线性混合（羽化边缘平滑过渡）。
+      // 曾用 `mask <= 8` 硬阈值整像素回填，导致 Worker 可用/不可用时结果不同。
+      const sub = new Uint8ClampedArray(w * h)
+      for (let yy = 0; yy < h; yy++) {
+        for (let xx = 0; xx < w; xx++) {
+          sub[yy * w + xx] = sel.mask[(y0 + yy) * doc.width + (x0 + xx)]
         }
       }
+      applyMaskMix(d, orig, sub, w, h)
     }
     ctx.putImageData(img, x0, y0)
     l.version++
@@ -1505,7 +1498,8 @@ export const useEditor = create<EditorStore>((set, get) => ({
     const doc = activeDoc(get())
     if (!doc) return
     mutateDoc(get(), (d) => {
-      const l = d.layers.find(x => x.id === id)
+      // 必须用递归查找：组内图层加样式曾因只查顶层而完全无反应
+      const l = getLayer(d, id)
       if (l && l.kind === 'pixel') { l.style = style; l.version++ }
     })
     get().commit(style ? '图层样式' : '清除图层样式')
@@ -1546,7 +1540,9 @@ export const useEditor = create<EditorStore>((set, get) => ({
     const doc = activeDoc(get())
     if (!doc) return
     mutateDoc(get(), (d) => {
-      const l = d.layers.find(x => x.id === d.activeLayerId)
+      // 组内递归：曾用 d.layers.find 只查顶层，图层组内的像素层应用滤镜后画布不被替换
+      // （对话框提示「已应用」但图像毫无变化）。
+      const l = getActiveLayer(d)
       if (l && l.kind === 'pixel') { l.canvas = canvas; l.version++ }
     })
     get().commit(label)
@@ -1554,10 +1550,16 @@ export const useEditor = create<EditorStore>((set, get) => ({
   toggleQuickMask: () => {
     const st = get()
     const doc = activeDoc(st)
+    // 无文档时必须拦截：createCanvas(0,0) 会被兜底成 1×1，
+    // 退出时按文档尺寸 getImageData 会抛 IndexSizeError
+    if (!doc) {
+      notify('warn', '需要先打开文档才能使用快速蒙版')
+      return
+    }
     if (!st.quickMask.active) {
       // 进入快速蒙版：未被选中的区域涂上蒙版（无选区则全画布未蒙）
-      const canvas = createCanvas(doc?.width ?? 0, doc?.height ?? 0)
-      if (doc?.selection) {
+      const canvas = createCanvas(doc.width, doc.height)
+      if (doc.selection) {
         const c = ctx2d(canvas)
         const img = c.createImageData(doc.width, doc.height)
         for (let i = 0; i < doc.width * doc.height; i++) {
@@ -1570,14 +1572,17 @@ export const useEditor = create<EditorStore>((set, get) => ({
     } else {
       // 退出：蒙版 alpha 的反转 = 选区（涂过蒙版 → 不选中）
       const canvas = st.quickMask.canvas
-      if (doc && canvas) {
+      if (canvas) {
         const w = doc.width, h = doc.height
-        const data = ctx2d(canvas).getImageData(0, 0, w, h).data
-        const mask = new Uint8ClampedArray(w * h)
-        for (let i = 0; i < w * h; i++) mask[i] = 255 - data[i * 4 + 3]
-        const sel = makeSelection(mask, w, h, 0)
-        st.setSelection(sel)
-        get().commit('快速蒙版选区')
+        // 画布尺寸可能与当前文档不符（进入快速蒙版后改了图像大小）→ 跳过，避免越界
+        if (canvas.width === w && canvas.height === h) {
+          const data = ctx2d(canvas).getImageData(0, 0, w, h).data
+          const mask = new Uint8ClampedArray(w * h)
+          for (let i = 0; i < w * h; i++) mask[i] = 255 - data[i * 4 + 3]
+          const sel = makeSelection(mask, w, h, 0)
+          st.setSelection(sel)
+          get().commit('快速蒙版选区')
+        }
       }
       set({ quickMask: { active: false, canvas: null } })
     }
@@ -1599,8 +1604,7 @@ export const useEditor = create<EditorStore>((set, get) => ({
     get().commit(label)
   },
   setActivePath: (id) => {
-    mutateDoc(get(), (doc) => { doc.activePathId = id })
-    set(s => ({ docs: [...s.docs] }))
+    mutateDoc(get(), (doc) => { doc.activePathId = id }, { keepDirty: true })
   },
   deletePath: (id) => {
     mutateDoc(get(), (doc) => {
@@ -1772,7 +1776,6 @@ export const useEditor = create<EditorStore>((set, get) => ({
       doc.selection = sel
       if (sel && remember) doc.lastSelection = { mask: sel.mask.slice(), bounds: { ...sel.bounds }, contours: sel.contours.map(c => ({ pts: c.pts.map(p => ({ ...p })) })), feather: sel.feather }
     })
-    set(s => ({ docs: [...s.docs] }))
   },
   selectAll: () => {
     const doc = activeDoc(get())
@@ -1994,10 +1997,21 @@ export const useEditor = create<EditorStore>((set, get) => ({
     const l = getLayer(doc, doc.activeLayerId)
     if (!l || l.kind === 'adjustment') return
     const hasSel = !!doc.selection
-    const wantsFloat = hasSel && !selectionMode && l.kind === 'pixel'
-    if (wantsFloat && doc.selection && l.kind === 'pixel') {
-      const { canvas, x, y } = extractSelection(l.canvas, doc.selection)
-      set({ transformFloat: { canvas, x, y, ox: x, oy: y, layerId: l.id } })
+    // 变换浮动位图必须对**所有**像素层创建（不只是有选区的）：
+    // commitTransform 依赖 f 抠掉原位并从 f 重绘；无 f 时会"从自己画自己"，
+    // 导致原图与变换结果叠加污染。
+    const wantsFloat = !selectionMode && l.kind === 'pixel'
+    if (wantsFloat && l.kind === 'pixel') {
+      if (doc.selection) {
+        const { canvas, x, y } = extractSelection(l.canvas, doc.selection)
+        set({ transformFloat: { canvas, x, y, ox: x, oy: y, layerId: l.id } })
+      } else {
+        // 无选区：整层浮动。
+        // ox/oy 语义统一为「图层画布坐标」（与 extractSelection 分支一致）：
+        // 整层时原点就是 (0,0)，commitTransform 的 destination-out 才能正确清空。
+        // x/y 是文档坐标（预览用）= 图层偏移。
+        set({ transformFloat: { canvas: copyCanvas(l.canvas), x: l.x, y: l.y, ox: 0, oy: 0, layerId: l.id } })
+      }
     }
     // pivot 取变换区域中心
     let rx = 0, ry = 0, rw = doc.width, rh = doc.height
@@ -2073,13 +2087,22 @@ export const useEditor = create<EditorStore>((set, get) => ({
     }
     const f = st.transformFloat
     const ctx = ctx2d(target.canvas)
+    // 兜底：文字层被栅格化后没有 float（beginTransform 只对原像素层建 float），
+    // 此时必须先把内容备份再清空，否则 "drawImage(target.canvas)" 会与自身叠加。
+    const fallbackSrc: HTMLCanvasElement | null = f ? null : copyCanvas(target.canvas)
     if (f) {
       // 1) 原空间：抠掉原始位置像素
       ctx.save()
       ctx.globalCompositeOperation = 'destination-out'
       ctx.drawImage(f.canvas, f.ox, f.oy)
       ctx.restore()
+    } else {
+      // 无 float：整层清空，稍后从备份绘制
+      ctx.clearRect(0, 0, target.canvas.width, target.canvas.height)
     }
+    const srcBitmap: HTMLCanvasElement = f ? f.canvas : (fallbackSrc as HTMLCanvasElement)
+    const srcOx = f ? f.ox : 0
+    const srcOy = f ? f.oy : 0
     if ((t.mode === 'distort' || t.mode === 'perspective') && t.corners) {
       const out = createCanvas(doc.width, doc.height)
       if (f) {
@@ -2090,7 +2113,7 @@ export const useEditor = create<EditorStore>((set, get) => ({
           sw: { x: t.rx + t.corners.sw.x, y: t.ry + t.rh + t.corners.sw.y },
         }, out, 0, 0)
       } else {
-        meshWarpRect(target.canvas, 0, 0, target.canvas.width, target.canvas.height, {
+        meshWarpRect(srcBitmap, 0, 0, srcBitmap.width, srcBitmap.height, {
           nw: { x: t.rx + t.corners.nw.x + t.tx, y: t.ry + t.corners.nw.y + t.ty },
           ne: { x: t.rx + t.rw + t.corners.ne.x + t.tx, y: t.ry + t.corners.ne.y + t.ty },
           se: { x: t.rx + t.rw + t.corners.se.x + t.tx, y: t.ry + t.rh + t.corners.se.y + t.ty },
@@ -2106,8 +2129,7 @@ export const useEditor = create<EditorStore>((set, get) => ({
       if (t.mode === 'skew') ctx.transform(1, t.skewY, t.skewX, 1, 0, 0)
       ctx.scale(t.sx, t.sy)
       ctx.translate(-t.pivotX, -t.pivotY)
-      if (f) ctx.drawImage(f.canvas, f.ox, f.oy)
-      else ctx.drawImage(target.canvas, 0, 0)
+      ctx.drawImage(srcBitmap, srcOx, srcOy)
       ctx.restore()
     }
     target.version++
@@ -2148,7 +2170,11 @@ export const useEditor = create<EditorStore>((set, get) => ({
       })
       d.width = w
       d.height = h
+      // 画幅变化后旧选区坐标失效：必须同时清 lastSelection，
+      // 否则「重新选择」会恢复越界选区；savedSelections 也按新尺寸丢弃
       d.selection = null
+      d.lastSelection = null
+      d.savedSelections = []
     })
     set({ crop: null })
     get().commit('裁剪')
@@ -2184,8 +2210,8 @@ export const useEditor = create<EditorStore>((set, get) => ({
       return
     }
     st.setCrop({ x0: left, y0: top, x1: right + 1, y1: bottom + 1 })
+    // applyCrop 内部已 commit('裁剪')，此处不可再 commit，否则历史面板出现两条重复条目
     st.applyCrop()
-    st.commit('裁切')
   },
 
   // ============ 文字 ============
@@ -2209,7 +2235,6 @@ export const useEditor = create<EditorStore>((set, get) => ({
         l.version++
       }
     })
-    set(s => ({ docs: [...s.docs] }))
   },
   commitTextEdit: () => {
     const doc = activeDoc(get())
@@ -2304,18 +2329,20 @@ export const useEditor = create<EditorStore>((set, get) => ({
       doc.height = h
     })
     const st = get()
-    if (st.activeDocId) st.fitToViewport(st.activeDocId, window.innerWidth - 500, window.innerHeight - 220)
+    if (st.activeDocId) emitViewCommand('fit') // 由 CanvasStage 用真实画布区域尺寸适配，避免硬编码侧栏宽度
     get().commit('图像大小')
   },
   canvasSize: (w, h, anchor) => {
     mutateDoc(get(), (doc) => {
-      let dx = 0, dy = 0
-      if (anchor.includes('w')) dx = (w - doc.width)
-      if (anchor.includes('e')) dx = 0
-      if (anchor === 'center' || anchor === 'n' || anchor === 's') dx = Math.round((w - doc.width) / 2)
-      if (anchor.includes('n')) dy = 0
-      if (anchor.includes('s')) dy = (h - doc.height)
-      if (anchor === 'center' || anchor === 'w' || anchor === 'e') dy = Math.round((h - doc.height) / 2)
+      // 用查表代替 if 链：锚点决定内容在新画布中的位移比例（0=贴左/上，1=贴右/下，0.5=居中）
+      const ANCHOR: Record<string, [number, number]> = {
+        nw: [0, 0], n: [0.5, 0], ne: [1, 0],
+        w: [0, 0.5], center: [0.5, 0.5], e: [1, 0.5],
+        sw: [0, 1], s: [0.5, 1], se: [1, 1],
+      }
+      const [fx, fy] = ANCHOR[anchor] ?? [0.5, 0.5]
+      const dx = Math.round((w - doc.width) * fx)
+      const dy = Math.round((h - doc.height) * fy)
       mapLayersDeep(doc.layers, layer => {
         if (layer.kind === 'pixel') {
           const c = createCanvas(w, h)
@@ -2331,7 +2358,9 @@ export const useEditor = create<EditorStore>((set, get) => ({
       })
       doc.width = w
       doc.height = h
+      // 画幅变化：清 selection 与 lastSelection（旧坐标失效，否则重新选择越界）
       doc.selection = null
+      doc.lastSelection = null
     })
     get().commit('画布大小')
   },
@@ -2357,24 +2386,29 @@ export const useEditor = create<EditorStore>((set, get) => ({
           layer.version++
         }
         if (layer.kind === 'text') {
+          // 文字层坐标是「左上角」，翻转/旋转必须按内容宽高补偿，
+          // 否则文字会偏移自身宽/高（此前只做了 x -> W-x 的镜像，漏掉尺寸项）。
+          const bmp = textBitmap(layer)
+          const tw = bmp.width, th = bmp.height
           let nx = layer.x, ny = layer.y
-          if (kind === 'flipH') nx = doc.width - layer.x
-          else if (kind === 'flipV') ny = doc.height - layer.y
-          else if (kind === 'cw90') { nx = doc.height - layer.y; ny = layer.x }
-          else if (kind === 'ccw90') { nx = layer.y; ny = doc.width - layer.x }
-          else if (kind === '180') { nx = doc.width - layer.x; ny = doc.height - layer.y }
+          if (kind === 'flipH') { nx = doc.width - layer.x - tw; ny = layer.y }
+          else if (kind === 'flipV') { nx = layer.x; ny = doc.height - layer.y - th }
+          else if (kind === 'cw90') { nx = doc.height - layer.y - th; ny = layer.x }
+          else if (kind === 'ccw90') { nx = layer.y; ny = doc.width - layer.x - tw }
+          else if (kind === '180') { nx = doc.width - layer.x - tw; ny = doc.height - layer.y - th }
           layer.x = nx
           layer.y = ny
           layer.version++
         }
       })
-      // 旋转时选区跟随变换（简化：清除选区）
-      if (doc.selection) doc.selection = null
+      // 旋转/翻转会改变坐标系：清 selection 与 lastSelection（旧轮廓已失效）
+      doc.selection = null
+      doc.lastSelection = null
       doc.width = w
       doc.height = h
     })
     const st = get()
-    if (st.activeDocId) st.fitToViewport(st.activeDocId, window.innerWidth - 500, window.innerHeight - 220)
+    if (st.activeDocId) emitViewCommand('fit') // 由 CanvasStage 用真实画布区域尺寸适配，避免硬编码侧栏宽度
     get().commit('旋转图像')
   },
   cropToSelection: () => {
@@ -2385,45 +2419,73 @@ export const useEditor = create<EditorStore>((set, get) => ({
   },
 
   // ============ 杂项 ============
+  /**
+   * 仅刷新画布重绘，**不**把文档标记为「未保存」。
+   * 用于纯视觉刷新：拖拽预览、临时轮廓、标尺测量等。
+   * 曾用 markDirty 代替，导致拖动多边形套索顶点就弹出「未保存」确认。
+   */
+  repaint: () => {
+    mutateDoc(get(), () => {}, { keepDirty: true })
+  },
+  /** 标记文档有未保存修改（真实内容变更用） */
   markDirty: () => {
-    mutateDoc(get(), () => {})
+    const doc = activeDoc(get())
+    if (!doc) return
+    doc.dirty = true
+    set(s => ({ docs: s.docs.map(d => (d.id === doc.id ? { ...doc } : d)) }))
   },
   bumpLayerVersion: (id) => {
     mutateDoc(get(), (doc) => {
       const l = getLayer(doc, id)
       if (l) l.version++
-    })
+    }, { keepDirty: true })
   },
   setCloneSource: (p) => set({ cloneSource: p }),
   saveProject: () => {
+    // 兼容旧调用点（同步语义）；需要等待落盘的调用方用 saveProjectAsync
+    void get().saveProjectAsync()
+  },
+  /**
+   * 保存工程并等待真正落盘。
+   * 桌面版「保存并关闭」必须先 await 本函数再回复主进程，否则窗口会在写盘完成前被销毁 → 丢文件。
+   * @returns true 已保存；false 用户取消或保存失败
+   */
+  saveProjectAsync: async (opts?: { forceDialog?: boolean }) => {
     const doc = activeDoc(get())
     if (!doc) {
       notify('warn', '没有可保存的文档')
-      return
+      return false
     }
     const serialized = serializeDoc(doc)
+    const filename = `${doc.name}.psed.json`
+    const markSaved = (): void => {
+      doc.dirty = false
+      set(s => ({ docs: s.docs.map(d => (d.id === doc.id ? { ...doc } : d)) }))
+    }
     // 桌面版走原生保存框（整改任务书 7.1）
     const desktop = typeof window !== 'undefined' ? window.psDesktop : undefined
     if (desktop?.exportFile) {
-      desktop.exportFile(JSON.stringify(serialized), `${doc.name}.psed.json`, 'application/json')
-        .then((r: { ok: boolean; error?: string }) => {
-          if (r.ok) {
-            doc.dirty = false
-            set(s => ({ docs: s.docs.map(d => (d.id === doc.id ? { ...doc } : d)) }))
-            notify('success', '工程已保存')
-          } else if (r.error !== 'cancel') {
-            notify('error', '保存失败', r.error)
-          }
-        })
-        .catch((err: unknown) => notify('error', '保存失败', String(err)))
-      return
+      try {
+        const r = await desktop.exportFile(JSON.stringify(serialized), filename, 'application/json')
+        if (r.ok) {
+          markSaved()
+          addRecentFile({ name: doc.name, kind: 'project', at: Date.now() })
+          notify('success', '工程已保存')
+          return true
+        }
+        if (r.error !== 'cancel') notify('error', '保存失败', r.error)
+        return false
+      } catch (err) {
+        notify('error', '保存失败', String(err))
+        return false
+      }
     }
     const blob = new Blob([JSON.stringify(serialized)], { type: 'application/json' })
-    downloadBlob(blob, `${doc.name}.psed.json`)
-    doc.dirty = false
-    set(s => ({ docs: s.docs.map(d => (d.id === doc.id ? { ...doc } : d)) }))
+    downloadBlob(blob, filename)
+    markSaved()
     addRecentFile({ name: doc.name, kind: 'project', at: Date.now() })
-    notify('success', '工程已保存', `${doc.name}.psed.json`)
+    notify('success', '工程已保存', opts?.forceDialog ? filename : undefined)
+    return true
   },
   loadProject: async (json) => {
     // 可读错误（整改任务书 2.1）：不静默吞错，由调用方 toast 呈现
@@ -2472,7 +2534,7 @@ export const useEditor = create<EditorStore>((set, get) => ({
     set(s => ({
       docs: [...s.docs, doc],
       activeDocId: doc.id,
-      views: { ...s.views, [doc.id]: { zoom: 0, panX: 0, panY: 0 } },
+      views: { ...s.views, [doc.id]: { zoom: 1, panX: 0, panY: 0, needsFit: true } },
       docCounter: s.docCounter + 1,
     }))
   },
@@ -2522,7 +2584,7 @@ export const useEditor = create<EditorStore>((set, get) => ({
           const b64 = btoa(binary)
           void desktop.exportFile!(b64, filename, `image/${format}`).then((r) => {
             if (r.ok) {
-              doc.dirty = doc.dirty
+              // 导出图片不改变工程脏状态，无需修改 doc.dirty
               notify('success', '导出完成', filename)
             } else if (r.error !== 'cancel') {
               notify('error', '导出失败', r.error)
@@ -2585,13 +2647,21 @@ export const useEditor = create<EditorStore>((set, get) => ({
   },
   runCommand: (id, arg) => {
     const st = get()
-    // 带内联参数的命令 id（桌面菜单转发 'free-transform:skew' 形式）
+    // 带内联参数的命令 id（桌面菜单转发 'free-transform:skew' / 'toggle-panel:layers' 形式）
     if (!arg && id.includes(':')) {
       const sep = id.indexOf(':')
       const base = id.slice(0, sep)
       const inline = id.slice(sep + 1)
       if (base === 'free-transform') {
         st.runCommand('free-transform', inline)
+        return
+      }
+      if (base === 'toggle-panel') {
+        st.togglePanel(inline as keyof EditorStore['panels'])
+        return
+      }
+      if (base === 'adj-direct' || base === 'adj-layer') {
+        st.runCommand(base, { kind: inline })
         return
       }
     }
@@ -2601,7 +2671,8 @@ export const useEditor = create<EditorStore>((set, get) => ({
       case 'open': st.openDialog('open-file'); break
       case 'place': st.openDialog('place-file'); break
       case 'save': st.saveProject(); break
-      case 'save-as': st.saveProject(); break
+      // 「存储为」必须强制走保存对话框，否则与「存储」行为完全相同（无另存为语义）
+      case 'save-as': void st.saveProjectAsync({ forceDialog: true }); break
       case 'export-png': st.exportAs('png', 100); break
       case 'export': st.openDialog('export'); break
       case 'close-doc': if (doc) st.closeDoc(doc.id); break
@@ -2628,6 +2699,22 @@ export const useEditor = create<EditorStore>((set, get) => ({
       case 'toggle-lock': st.toggleLock(); break
       case 'toggle-grid': st.toggleGrid(); break
       case 'toggle-snap': st.toggleSnap(); break
+      // ---- 视图命令 ----
+      // 这些 id 出现在 Web 菜单与桌面原生菜单里，此前在 runCommand 中没有任何 case，
+      // 导致菜单点击静默无反应（只有键盘快捷键因 Editor.tsx 特判才生效）。
+      case 'zoom-in': emitViewCommand('in'); break
+      case 'zoom-out': emitViewCommand('out'); break
+      case 'fit-screen': emitViewCommand('fit'); break
+      case 'zoom-100': emitViewCommand('100'); break
+      case 'toggle-rulers': st.toggleRulers(); break
+      case 'toggle-guides': st.toggleGuides(); break
+      case 'reset-workspace': st.resetWorkspace(); break
+      case 'toggle-panel': {
+        // 桌面菜单用 'toggle-panel:<id>' 内联参数形式
+        const panelId = typeof arg === 'string' ? arg : null
+        if (panelId) st.togglePanel(panelId as keyof EditorStore['panels'])
+        break
+      }
       case 'warp-text': st.openDialog('warp-text'); break
       case 'camera-raw': st.openDialog('camera-raw'); break
       case 'gradient-map-cfg': st.openDialog('gradient-map-cfg'); break
@@ -2682,8 +2769,8 @@ export const useEditor = create<EditorStore>((set, get) => ({
       case 'invert-selection': st.invertSelection(); break
       case 'feather': st.openDialog('feather'); break
       case 'color-range': st.openDialog('color-range'); break
-      case 'expand-selection': st.expandContractSelection(2, false); break
-      case 'contract-selection': st.expandContractSelection(2, true); break
+      case 'expand-selection': st.openDialog('expand-sel'); break
+      case 'contract-selection': st.openDialog('contract-sel'); break
       case 'save-selection': st.saveSelection(); break
       case 'load-selection': {
         const name = arg as string
@@ -2702,7 +2789,8 @@ export const useEditor = create<EditorStore>((set, get) => ({
       case 'auto-contrast':
       case 'auto-color': {
         const doc = st.docs.find(d => d.id === st.activeDocId)
-        const l = doc?.layers.find(x => x.id === doc.activeLayerId)
+        // 组内递归：曾用 doc.layers.find 只查顶层，图层组内的像素层无法自动校正
+        const l = doc ? getActiveLayer(doc) : null
         if (!doc || !l || l.kind !== 'pixel') { st.setStatusHint('自动校正需要选中像素图层'); break }
         const region = doc.selection?.bounds ?? { x0: 0, y0: 0, x1: doc.width, y1: doc.height }
         const x0 = Math.max(0, Math.floor(region.x0)), y0 = Math.max(0, Math.floor(region.y0))
@@ -2729,7 +2817,8 @@ export const useEditor = create<EditorStore>((set, get) => ({
       }
       case 'desaturate': {
         const doc = st.docs.find(d => d.id === st.activeDocId)
-        const l = doc?.layers.find(x => x.id === doc.activeLayerId)
+        // 组内递归：曾用 doc.layers.find 只查顶层，图层组内的像素层无法去色
+        const l = doc ? getActiveLayer(doc) : null
         if (!doc || !l || l.kind !== 'pixel') { st.setStatusHint('需要选中像素图层'); break }
         const ctx = l.canvas.getContext('2d', { willReadFrequently: true })
         if (!ctx) break
@@ -2750,6 +2839,7 @@ export const useEditor = create<EditorStore>((set, get) => ({
       set(s => ({ actions: [...s.actions, { id: uid(), label: id, command: id, arg }] }))
     }
   },
+  }
 }))
 
 // ---------- 序列化辅助 ----------
@@ -2920,13 +3010,18 @@ function loadImage(src: string): Promise<HTMLImageElement | null> {
 
 function downloadBlob(blob: Blob, filename: string): void {
   // Electron 桌面壳（window.psDesktop 存在时走原生保存对话框）
-  const desktop = (window as unknown as { psDesktop?: { saveFile: (name: string, base64: string) => Promise<string | null> } }).psDesktop
+  // 类型来自 src/types/ps-desktop.d.ts 的全局 Window 声明，不要在这里内联强转 ——
+  // 曾用 `as unknown as { saveFile: (...) => Promise<string | null> }` 绕过检查，
+  // 把返回类型写错（preload 实际返回 { ok, path?, error? }），且与 preload 契约脱钩。
+  const desktop = typeof window !== 'undefined' ? window.psDesktop : undefined
   if (desktop) {
     const reader = new FileReader()
     reader.onload = () => {
       const dataUrl = reader.result as string
       const base64 = dataUrl.slice(dataUrl.indexOf(',') + 1)
-      void desktop.saveFile(filename, base64)
+      void desktop.saveFile(filename, base64).then(res => {
+        if (!res.ok && res.error !== 'cancel') notify('error', `保存失败：${res.error ?? '未知错误'}`)
+      })
     }
     reader.readAsDataURL(blob)
     return

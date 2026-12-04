@@ -6,7 +6,7 @@
  */
 import { useEffect, useRef } from 'react'
 import { useEditor } from '@/lib/editor/store'
-import { compositeDoc } from '@/lib/editor/render'
+import { compositeFlatten } from '@/lib/editor/render'
 import { ctx2d } from '@/lib/editor/canvasUtil'
 
 const W = 240
@@ -43,11 +43,22 @@ export function HistogramPanel() {
     const ctx = cv.getContext('2d')
     if (!ctx) return
 
-    // 复用离屏画布合成活动文档
+    // 直方图不需要全分辨率：先合成到降采样画布再统计。
+    // 曾在每次 doc.version 变化（画笔每帧）都对全图 getImageData，
+    // 4000×3000 文档每帧分配 48MB，与绘制循环严重争抢。
+    const SAMPLE = 256
+    const scale = Math.min(1, SAMPLE / Math.max(doc.width, doc.height))
+    const sw = Math.max(1, Math.round(doc.width * scale))
+    const sh = Math.max(1, Math.round(doc.height * scale))
     const off = offRef.current ?? document.createElement('canvas')
     offRef.current = off
-    compositeDoc(doc, off)
-    const hist = buildHistogram(ctx2d(off).getImageData(0, 0, doc.width, doc.height).data)
+    off.width = sw
+    off.height = sh
+    const offCtx = ctx2d(off)
+    offCtx.clearRect(0, 0, sw, sh)
+    offCtx.imageSmoothingEnabled = true
+    offCtx.drawImage(compositeFlatten(doc, null), 0, 0, sw, sh)
+    const hist = buildHistogram(offCtx.getImageData(0, 0, sw, sh).data)
 
     // 深色底 + 网格
     ctx.globalCompositeOperation = 'source-over'

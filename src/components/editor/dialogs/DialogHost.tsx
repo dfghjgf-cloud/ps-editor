@@ -7,6 +7,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useEditor } from '@/lib/editor/store'
 import { ADJUSTMENTS, type AdjustmentKind, type CurvePoint, type DialogId } from '@/lib/editor/types'
+import { getLayer, getActiveLayer, getActiveTextLayer } from '@/lib/editor/layerTree'
 import { SHORTCUT_GROUPS } from '@/lib/editor/shortcuts'
 import { Slider } from '@/components/ui/slider'
 import { Input } from '@/components/ui/input'
@@ -405,7 +406,7 @@ function AdjustmentDialog({ kind, mode }: { kind: AdjustmentKind; mode: 'layer' 
       if (kind === 'curves') {
         const st = useEditor.getState()
         const doc = st.docs.find(d => d.id === st.activeDocId)
-        const layer = doc?.layers.find(l => l.id === doc?.activeLayerId)
+        const layer = doc ? getLayer(doc, doc.activeLayerId) : null
         if (layer && layer.kind === 'adjustment') {
           ;(layer as unknown as { curvePoints?: CurvePoint[] }).curvePoints = curvePoints
           st.markDirty()
@@ -503,8 +504,8 @@ function WarpTextDialog() {
   const doc = useEditor(s => s.docs.find(d => d.id === s.activeDocId))
   const updateTextEdit = useEditor(s => s.updateTextEdit)
   const setWarpText = useEditor(s => s.setWarpText)
-  const layer = doc?.layers.find(l => l.id === doc.activeLayerId)
-  const textLayer = layer && layer.kind === 'text' ? layer : null
+  // 组内递归：曾用 doc.layers.find 只查顶层，图层组内的文字层无法打开「文字变形」
+  const textLayer = doc ? getActiveTextLayer(doc) : null
   const original = textLayer?.warp ?? null
   const [style, setStyle] = useState<'arc' | 'arch' | 'bulge' | 'flag' | 'wave' | 'fish'>(original?.style ?? 'arc')
   const [bend, setBend] = useState(original?.bend ?? 30)
@@ -572,25 +573,46 @@ function TrimDialog() {
   )
 }
 
-function RadiusSelectionDialog({ kind }: { kind: 'border' | 'smooth' }) {
+function RadiusSelectionDialog({ kind }: { kind: 'border' | 'smooth' | 'expand' | 'contract' }) {
   const closeDialog = useEditor(s => s.closeDialog)
-  const runCommand = useEditor(s => s.runCommand)
+  const borderSelection = useEditor(s => s.borderSelection)
+  const smoothSelection = useEditor(s => s.smoothSelection)
+  const expandContractSelection = useEditor(s => s.expandContractSelection)
   const hasSelection = useEditor(s => !!s.docs.find(d => d.id === s.activeDocId)?.selection)
   const [px, setPx] = useState(8)
-  const title = kind === 'border' ? '边界选区' : '平滑选区'
+  const title = kind === 'border' ? '边界选区' : kind === 'smooth' ? '平滑选区' : kind === 'expand' ? '扩展选区' : '收缩选区'
+  const hint = kind === 'smooth'
+    ? '按多数表决平滑选区边缘'
+    : kind === 'expand'
+      ? '按指定像素量向外扩展选区边缘'
+      : kind === 'contract'
+        ? '按指定像素量向内收缩选区边缘'
+        : '沿原选区边缘生成指定宽度的带状选区'
+  const amountLabel = kind === 'expand' ? '扩展量' : kind === 'contract' ? '收缩量' : '取样半径'
+  // 直接调用 store action。曾误用 runCommand('border-selection')，
+  // 而该命令的语义是「打开本对话框」，导致确定按钮实际什么都不做。
+  const apply = (): void => {
+    if (kind === 'border') borderSelection(px)
+    else if (kind === 'smooth') smoothSelection(px)
+    else expandContractSelection(px, kind === 'contract')
+    closeDialog()
+  }
   return (
     <Dialog open onOpenChange={o => !o && closeDialog()}>
       <DialogContent aria-describedby={undefined} className="bg-[#2b2b2b] border-neutral-700 text-neutral-200 max-w-[300px]">
         <DialogHeader><DialogTitle className="text-[14px]">{title}</DialogTitle></DialogHeader>
         {!hasSelection && <div className="text-[12px] text-amber-400/90">需要先创建选区</div>}
-        <Row label="取样半径"><SliderNum value={px} onChange={setPx} min={1} max={64} /></Row>
+        <Row label={amountLabel}>
+          <SliderNum value={px} onChange={setPx} min={1} max={kind === 'border' || kind === 'smooth' ? 64 : 100} />
+        </Row>
+        <div className="text-[10px] text-neutral-500 leading-snug">{hint}</div>
         <DialogFooter>
           <Button variant="outline" className="h-7 text-[12px] border-neutral-600" onClick={closeDialog}>取消</Button>
           <Button
             className="h-7 text-[12px]"
             disabled={!hasSelection}
-            data-testid={kind === 'border' ? 'border-confirm' : 'smooth-confirm'}
-            onClick={() => { runCommand(kind === 'border' ? 'border-selection' : 'smooth-selection', px); closeDialog() }}
+            data-testid={kind === 'border' ? 'border-confirm' : kind === 'smooth' ? 'smooth-confirm' : `${kind}-confirm`}
+            onClick={apply}
           >确定</Button>
         </DialogFooter>
       </DialogContent>
@@ -707,7 +729,11 @@ export function DialogHost() {
     if (!dialog) return
     const t = window.setTimeout(() => {
       const content = document.querySelector('[data-slot="dialog-content"], [role="dialog"]')
-      const first = content?.querySelector('input, select, textarea, button[data-dialog-primary]') as HTMLElement | null
+      // 排除隐藏的 file input：文件对话框里它是 DOM 中第一个 input，
+      // 会把焦点抢到不可见元素上（用户看不到焦点，键盘操作也会错位）。
+      const first = content?.querySelector(
+        'input:not([type="file"]):not([type="hidden"]), select, textarea, button[data-dialog-primary]',
+      ) as HTMLElement | null
       first?.focus()
     }, 60)
     return () => window.clearTimeout(t)
@@ -735,6 +761,8 @@ export function DialogHost() {
   if (id === 'trim') return <TrimDialog />
   if (id === 'border-sel') return <RadiusSelectionDialog kind="border" />
   if (id === 'smooth-sel') return <RadiusSelectionDialog kind="smooth" />
+  if (id === 'expand-sel') return <RadiusSelectionDialog kind="expand" />
+  if (id === 'contract-sel') return <RadiusSelectionDialog kind="contract" />
   if (id === 'gradient-map-cfg') return <GradientMapDialog />
   if (id === 'camera-raw') return <FilterDialog key={id} id={id} meta={FILTER_META[id]} />
   if (id.startsWith('adj-')) {

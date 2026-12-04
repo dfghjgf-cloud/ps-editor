@@ -27,6 +27,9 @@ function Field({ label, children, wide }: { label: string; children: React.React
 function NumField({ label, value, onChange, min, max, step = 1, width = 56 }: { label: string; value: number; onChange: (v: number) => void; min: number; max: number; step?: number; width?: number }) {
   // 失焦提交、空值回退原值（整改任务书 4.4）
   const [draft, setDraft] = useState<string | null>(null)
+  // 外部值变化（快捷键 [ ]、撤销、切换工具/文档）时必须丢弃草稿，
+  // 否则输入框会一直显示过期值。
+  useEffect(() => { setDraft(null) }, [value])
   const commit = (): void => {
     if (draft === null) return
     const n = Number(draft)
@@ -54,6 +57,8 @@ function NumField({ label, value, onChange, min, max, step = 1, width = 56 }: { 
 /** 滑杆 + 可编辑数值（点击数值可输入，回车/失焦生效） */
 function SliderField({ label, value, onChange, min, max, step = 1, width = 110 }: { label: string; value: number; onChange: (v: number) => void; min: number; max: number; step?: number; width?: number }) {
   const [draft, setDraft] = useState<string | null>(null)
+  // 同上：外部值变化时丢弃草稿
+  useEffect(() => { setDraft(null) }, [value])
   const commit = (): void => {
     if (draft === null) return
     const n = Number(draft)
@@ -131,7 +136,7 @@ export function OptionsBar() {
       {brushTools.includes(tool) && (
         <>
           <SliderField label="大小" value={brush.size} onChange={v => setBrush({ size: v })} min={1} max={500} />
-          {tool !== 'pencil' && tool !== 'eraser-magic' && <SliderField label="硬度" value={brush.hardness} onChange={v => setBrush({ hardness: v })} min={0} max={100} />}
+          {tool !== 'pencil' && <SliderField label="硬度" value={brush.hardness} onChange={v => setBrush({ hardness: v })} min={0} max={100} />}
           <SliderField label="不透明度" value={brush.opacity} onChange={v => setBrush({ opacity: v })} min={1} max={100} />
           {(tool === 'brush' || tool === 'mixer') && <SliderField label="流量" value={brush.flow} onChange={v => setBrush({ flow: v })} min={1} max={100} />}
           {tool === 'clone-stamp' && (
@@ -151,7 +156,6 @@ export function OptionsBar() {
           {tool === 'heal-brush' && <span className="text-[11px] text-neutral-500">Alt+单击 定义修复源点</span>}
           {tool === 'heal-spot' && <span className="text-[11px] text-neutral-500">在污点上单击或拖拽，自动用邻域修复</span>}
           {tool === 'history-brush' && <span className="text-[11px] text-neutral-500">从历史面板选择的快照取像素（默认“新建/打开”）</span>}
-          {(tool === 'magic-wand' || tool === 'bucket') && null}
           {tool === 'color-replace' && (
             <>
               <NumField label="容差" value={brush.tolerance} onChange={v => setBrush({ tolerance: Math.max(0, Math.min(255, v)) })} min={0} max={255} />

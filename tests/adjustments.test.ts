@@ -2,8 +2,8 @@
  * adjustments.test.ts — 15 种调整算法像素断言（整改任务书 8.5）
  * 对小尺寸 RGBA 缓冲应用各调整并断言关键像素。
  */
-import { describe, test, expect } from 'bun:test'
-import { applyAdjustment, buildCurveLut } from '../src/lib/editor/adjustments'
+import { describe, test, expect } from './_expect.ts'
+import { applyAdjustment, buildCurveLut } from '../src/lib/editor/adjustments.ts'
 
 function makeBuf(n = 4): Uint8ClampedArray {
   // 4 像素：黑/灰/白/半透明红
